@@ -1,9 +1,9 @@
 import express from 'express';
-import pool from '../db/pool.js';
-import { obtenerPeriodoActual } from '../utils/periodo-utils.js';
 import {
-  pendientes, actualizarMaestroHoras, actualizarMaestroPruebas, registrarSincronizacion, web,
+  pendientes, actualizarMaestroHoras, actualizarMaestroPruebas, registrarSincronizacion,
+  revisionDashboard, aceptarAvisosCurso, quitarAvisosCurso,
 } from '../services/maestro-web.service.js';
+import { exigirDashboardEditable, periodoDeDashboard } from '../services/periodos.service.js';
 
 /*
  * Sincronización del dashboard con el MAESTRO (misma lógica que las
@@ -12,25 +12,18 @@ import {
  *   GET  /api/maestro/pendientes/:dashboardId     celdas con cambios sin enviar
  *   POST /api/maestro/actualizar/:dashboardId     { forzar, usuario, solo: 'horas'|'pruebas' }
  *   POST /api/maestro/sincronizar/:dashboardId    marca el dashboard como igual al MAESTRO
- *   POST /api/maestro/avisos/aceptar              { lista, usuario }
- *   POST /api/maestro/avisos/quitar               { lista }
+ *   GET  /api/maestro/revision/:dashboardId       Resumen por curso con avisos y aceptaciones
+ *   POST /api/maestro/revision/:dashboardId/aceptar  { curso: 'COD|SEC', usuario }
+ *   POST /api/maestro/revision/:dashboardId/quitar   { curso: 'COD|SEC' }
+ *
+ * Cada dashboard usa el MAESTRO de su período (utils/periodo-utils.js).
  */
 const router = express.Router();
 
-async function validarDashboardActual(dashboardId, res) {
-  const r = await pool.query(`SELECT periodo FROM dashboards WHERE id = $1`, [dashboardId]);
-  if (r.rows.length === 0) {
-    res.status(404).json({ ok: false, error: 'Dashboard no encontrado' });
-    return false;
-  }
-  if (r.rows[0].periodo !== obtenerPeriodoActual()) {
-    res.status(400).json({
-      ok: false,
-      error: `Este dashboard pertenece al período "${r.rows[0].periodo}". Solo los dashboards del período actual se pueden enviar al MAESTRO.`,
-    });
-    return false;
-  }
-  return true;
+function responderError(res, err, contexto) {
+  if (err.status) return res.status(err.status).json({ ok: false, error: err.message });
+  console.error(`Error en ${contexto}:`, err);
+  return res.status(500).json({ ok: false, error: err.message });
 }
 
 router.get('/pendientes/:dashboardId', async (req, res) => {
@@ -50,7 +43,7 @@ router.get('/pendientes/:dashboardId', async (req, res) => {
 router.post('/actualizar/:dashboardId', async (req, res) => {
   try {
     const dashboardId = Number(req.params.dashboardId);
-    if (!(await validarDashboardActual(dashboardId, res))) return;
+    if (!(await exigirDashboardEditable(dashboardId, res, 'enviar al MAESTRO'))) return;
     const { forzar = false, usuario = '', solo = null } = req.body || {};
     const opciones = { forzar: !!forzar, usuario: String(usuario || '').slice(0, 120) };
 
@@ -70,7 +63,7 @@ router.post('/actualizar/:dashboardId', async (req, res) => {
 router.post('/sincronizar/:dashboardId', async (req, res) => {
   try {
     const dashboardId = Number(req.params.dashboardId);
-    if (!(await validarDashboardActual(dashboardId, res))) return;
+    if (!(await exigirDashboardEditable(dashboardId, res, 'sincronizar'))) return;
     res.json({ ok: true, ...(await registrarSincronizacion(dashboardId)) });
   } catch (err) {
     console.error('Error en sincronizar:', err);
@@ -78,21 +71,39 @@ router.post('/sincronizar/:dashboardId', async (req, res) => {
   }
 });
 
-router.post('/avisos/aceptar', async (req, res) => {
+router.get('/revision/:dashboardId', async (req, res) => {
   try {
-    const { lista = [], usuario = '' } = req.body || {};
-    res.json({ ok: true, registros: await web.aceptarAvisos(lista, String(usuario || '').slice(0, 120)) });
+    const dashboardId = Number(req.params.dashboardId);
+    const p = await periodoDeDashboard(dashboardId);
+    if (!p) return res.status(404).json({ ok: false, error: 'Dashboard no encontrado' });
+    if (!p.tiene_maestro) return res.status(400).json({ ok: false, error: p.motivo });
+    res.json({ ok: true, editable: p.editable, ...(await revisionDashboard(dashboardId, { editable: p.editable })) });
   } catch (err) {
-    res.status(500).json({ ok: false, error: err.message });
+    responderError(res, err, 'revisión');
   }
 });
 
-router.post('/avisos/quitar', async (req, res) => {
+router.post('/revision/:dashboardId/aceptar', async (req, res) => {
   try {
-    const { lista = [] } = req.body || {};
-    res.json({ ok: true, ...(await web.quitarAvisos(lista)) });
+    const dashboardId = Number(req.params.dashboardId);
+    if (!(await exigirDashboardEditable(dashboardId, res, 'aceptar avisos en'))) return;
+    const { curso, usuario = '' } = req.body || {};
+    if (!curso) return res.status(400).json({ ok: false, error: 'Falta el curso (COD|SEC).' });
+    res.json(await aceptarAvisosCurso(dashboardId, curso, String(usuario || '').slice(0, 120)));
   } catch (err) {
-    res.status(500).json({ ok: false, error: err.message });
+    responderError(res, err, 'aceptar avisos');
+  }
+});
+
+router.post('/revision/:dashboardId/quitar', async (req, res) => {
+  try {
+    const dashboardId = Number(req.params.dashboardId);
+    if (!(await exigirDashboardEditable(dashboardId, res, 'quitar aceptaciones en'))) return;
+    const { curso } = req.body || {};
+    if (!curso) return res.status(400).json({ ok: false, error: 'Falta el curso (COD|SEC).' });
+    res.json(await quitarAvisosCurso(dashboardId, curso));
+  } catch (err) {
+    responderError(res, err, 'quitar aceptaciones');
   }
 });
 

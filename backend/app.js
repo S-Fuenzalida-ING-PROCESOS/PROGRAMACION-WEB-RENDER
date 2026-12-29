@@ -8,6 +8,7 @@ import dashboardsRoutes from "./src/routes/dashboards.routes.js";
 import horasRegistradasRoutes from "./src/routes/horas-registradas.routes.js";
 import pruebasRegistradasRoutes from "./src/routes/pruebas-registradas.routes.js";
 import maestroRoutes from "./src/routes/maestro.routes.js";
+import periodosRoutes from "./src/routes/periodos.routes.js";
 
 const app = express();
 
@@ -38,6 +39,9 @@ app.use("/api/pruebas-registradas", pruebasRegistradasRoutes);
 
 // Sincronización con el MAESTRO (acciones web.* de Apps Script)
 app.use("/api/maestro", maestroRoutes);
+
+// Períodos (cada uno con sus dashboards, cursos y MAESTRO)
+app.use("/api/periodos", periodosRoutes);
 
 // Legacy routes
 app.use("/api/sheets", sheetsRoutes);

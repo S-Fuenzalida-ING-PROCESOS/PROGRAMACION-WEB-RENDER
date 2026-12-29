@@ -5,6 +5,7 @@ import {
   estadoHorasDesdeDatos, celdasHorasDesdeRegistros, calcularCambiosHoras, limpiarBloques, bloquesVacios,
   estadoPruebasDesdeDatos, celdasPruebasDesdeRegistros, calcularCambiosPruebas,
 } from './maestro-sync.logic.js';
+import { revisar, avisosPorAceptar, aceptacionesDeCurso } from './maestro-revision.logic.js';
 
 /*
  * Conexión con el MAESTRO usando las acciones web.* de Apps Script
@@ -13,14 +14,23 @@ import {
  * (LC), detección de ediciones ajenas, LOG CAMBIOS y AVISOS ACEPTADOS.
  */
 
+// Cada período tiene su propio MAESTRO (utils/periodo-utils.js): todas las
+// llamadas indican el período.
 export const web = {
-  datosHorarios: () => callAppScriptJson('web.horarios.datos'),
-  datosEvaluaciones: () => callAppScriptJson('web.evaluaciones.datos'),
-  actualizarHorarios: (cambios, forzar, usuario) => callAppScriptJson('web.horarios.actualizar', { cambios, forzar, usuario }),
-  actualizarEvaluaciones: (cambios, forzar, usuario) => callAppScriptJson('web.evaluaciones.actualizar', { cambios, forzar, usuario }),
-  aceptarAvisos: (lista, usuario) => callAppScriptJson('web.avisos.aceptar', { lista, usuario }),
-  quitarAvisos: (lista) => callAppScriptJson('web.avisos.quitar', { lista }),
+  datosHorarios: (periodo) => callAppScriptJson('web.horarios.datos', {}, { periodo }),
+  datosEvaluaciones: (periodo) => callAppScriptJson('web.evaluaciones.datos', {}, { periodo }),
+  actualizarHorarios: (periodo, cambios, forzar, usuario) => callAppScriptJson('web.horarios.actualizar', { cambios, forzar, usuario }, { periodo }),
+  actualizarEvaluaciones: (periodo, cambios, forzar, usuario) => callAppScriptJson('web.evaluaciones.actualizar', { cambios, forzar, usuario }, { periodo }),
+  aceptarAvisos: (periodo, lista, usuario) => callAppScriptJson('web.avisos.aceptar', { lista, usuario }, { periodo }),
+  quitarAvisos: (periodo, lista) => callAppScriptJson('web.avisos.quitar', { lista }, { periodo }),
 };
+
+/** Período de un dashboard (lanza un error si no existe). */
+export async function periodoDashboard(dashboardId) {
+  const r = await pool.query(`SELECT periodo FROM dashboards WHERE id = $1`, [dashboardId]);
+  if (!r.rows.length) throw Object.assign(new Error('Dashboard no encontrado'), { status: 404 });
+  return r.rows[0].periodo;
+}
 
 /* ------------------------------------------------------------------ *
  * Enriquecer el catálogo con semestres por plan, LC y fila del MAESTRO
@@ -35,7 +45,7 @@ export const web = {
  */
 export async function enriquecerConDatosWeb(periodo, datos = null) {
   try {
-    const d = datos || await web.datosHorarios();
+    const d = datos || await web.datosHorarios(periodo);
     let actualizados = 0;
     for (const c of d.courses || []) {
       const esp = JSON.stringify(cohortesAEspecialidades(c.cohorts));
@@ -114,8 +124,8 @@ async function guardarEstadoHoras(dashboardId, filas, { reemplazar = false } = {
   if (reemplazar) await pool.query(`DELETE FROM maestro_estado_horas WHERE dashboard_id = $1`, [dashboardId]);
   for (const f of filas) {
     await pool.query(
-      `INSERT INTO maestro_estado_horas (dashboard_id, codigo, seccion, dia, maestro, base, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP)
+      `INSERT INTO maestro_estado_horas (dashboard_id, codigo, seccion, dia, maestro, base, updated_at, periodo)
+       VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP, (SELECT periodo FROM dashboards WHERE id = $1))
        ON CONFLICT (dashboard_id, codigo, seccion, dia)
        DO UPDATE SET maestro = EXCLUDED.maestro, base = EXCLUDED.base, updated_at = CURRENT_TIMESTAMP`,
       [dashboardId, f.codigo, f.seccion, f.dia, JSON.stringify(f.maestro), JSON.stringify(f.base)]
@@ -127,8 +137,8 @@ async function guardarEstadoPruebas(dashboardId, filas, { reemplazar = false } =
   if (reemplazar) await pool.query(`DELETE FROM maestro_estado_pruebas WHERE dashboard_id = $1`, [dashboardId]);
   for (const f of filas) {
     await pool.query(
-      `INSERT INTO maestro_estado_pruebas (dashboard_id, codigo, seccion, fecha, maestro, base, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP)
+      `INSERT INTO maestro_estado_pruebas (dashboard_id, codigo, seccion, fecha, maestro, base, updated_at, periodo)
+       VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP, (SELECT periodo FROM dashboards WHERE id = $1))
        ON CONFLICT (dashboard_id, codigo, seccion, fecha)
        DO UPDATE SET maestro = EXCLUDED.maestro, base = EXCLUDED.base, updated_at = CURRENT_TIMESTAMP`,
       [dashboardId, f.codigo, f.seccion, f.fecha, JSON.stringify(f.maestro), JSON.stringify(f.base)]
@@ -148,8 +158,9 @@ const separar = (k) => {
  * de "Usar respaldo".
  */
 export async function registrarSincronizacion(dashboardId, { datosHorarios = null, datosEvaluaciones = null } = {}) {
-  const dh = datosHorarios || await web.datosHorarios();
-  const de = datosEvaluaciones || await web.datosEvaluaciones();
+  const periodo = await periodoDashboard(dashboardId);
+  const dh = datosHorarios || await web.datosHorarios(periodo);
+  const de = datosEvaluaciones || await web.datosEvaluaciones(periodo);
 
   const maestroH = estadoHorasDesdeDatos(dh);
   const { celdas: baseH } = await celdasHorasDashboard(dashboardId);
@@ -202,7 +213,7 @@ export async function actualizarMaestroHoras(dashboardId, { forzar = false, usua
   if (!cambios.length) return { ok: true, sinCambios: true, advertencias: actual.advertencias };
   if (sinSincronizar && !forzar) return { ok: false, sinSincronizar: true, celdas: cambios.length, advertencias: actual.advertencias };
 
-  const r = await web.actualizarHorarios(cambios, forzar, usuario);
+  const r = await web.actualizarHorarios(await periodoDashboard(dashboardId), cambios, forzar, usuario);
   if (r.conflictos && r.conflictos.length) return { ok: false, conflictos: r.conflictos, advertencias: actual.advertencias };
 
   // Quedan sincronizadas: maestro = lo que quedó escrito, base = lo que tiene el dashboard
@@ -221,7 +232,7 @@ export async function actualizarMaestroPruebas(dashboardId, { forzar = false, us
   if (!cambios.length) return { ok: true, sinCambios: true, advertencias: actual.advertencias };
   if (sinSincronizar && !forzar) return { ok: false, sinSincronizar: true, celdas: cambios.length, advertencias: actual.advertencias };
 
-  const r = await web.actualizarEvaluaciones(cambios, forzar, usuario);
+  const r = await web.actualizarEvaluaciones(await periodoDashboard(dashboardId), cambios, forzar, usuario);
   if (r.conflictos && r.conflictos.length) return { ok: false, conflictos: r.conflictos, advertencias: actual.advertencias };
 
   await guardarEstadoPruebas(dashboardId, cambios.map((c, i) => {
@@ -233,4 +244,87 @@ export async function actualizarMaestroPruebas(dashboardId, { forzar = false, us
     };
   }));
   return { ok: true, celdas: cambios.length, replicadas: r.replicadas || 0, log: r.log || null, logError: r.logError || '', advertencias: actual.advertencias };
+}
+
+/* ------------------------------------------------------------------ *
+ * Revisión de avisos (Resumen por curso) y avisos aceptados
+ * ------------------------------------------------------------------ */
+
+// Datos del MAESTRO por período, para no leerlo de nuevo en cada "Aceptar".
+// La vista Resumen siempre lee el MAESTRO al abrirse.
+const CACHE_MS = 2 * 60 * 1000;
+const cacheDatos = new Map();
+
+async function datosHorariosCache(periodo, { fresco = false } = {}) {
+  const c = cacheDatos.get(periodo);
+  if (!fresco && c && Date.now() - c.t < CACHE_MS) return c.datos;
+  const datos = await web.datosHorarios(periodo);
+  cacheDatos.set(periodo, { t: Date.now(), datos });
+  return datos;
+}
+
+function actualizarRevisionesCache(periodo, { agregar = [], quitar = [] }) {
+  const c = cacheDatos.get(periodo);
+  if (!c) return;
+  const fuera = new Set(quitar.concat(agregar).map((r) => `${r.curso}¦${r.clave}`));
+  c.datos.revisiones = (c.datos.revisiones || []).filter((r) => !fuera.has(`${r.curso}¦${r.clave}`)).concat(agregar);
+}
+
+/**
+ * Resumen por curso del dashboard con sus avisos (topes, distribución,
+ * JORNADA, horario protegido) y cuáles están aceptados en el MAESTRO.
+ * Si el dashboard es igual al MAESTRO y se puede editar, borra del MAESTRO las
+ * aceptaciones vencidas (igual que el plan B al cargar).
+ */
+export async function revisionDashboard(dashboardId, { editable = false } = {}) {
+  const periodo = await periodoDashboard(dashboardId);
+  const [datos, actual] = await Promise.all([datosHorariosCache(periodo, { fresco: true }), celdasHorasDashboard(dashboardId)]);
+  const r = revisar(datos, actual.celdas);
+
+  let limpiadas = 0;
+  let errorLimpieza = '';
+  if (editable && r.igualAlMaestro && r.vencidas.length) {
+    try {
+      await web.quitarAvisos(periodo, r.vencidas);
+      actualizarRevisionesCache(periodo, { quitar: r.vencidas });
+      limpiadas = r.vencidas.length;
+    } catch (e) {
+      errorLimpieza = e.message;
+    }
+  }
+  return {
+    periodo,
+    fuente: datos.fuente || '',
+    leido: datos.cargado || '',
+    urlMaestro: datos.url || '',
+    avisosPlanes: datos.avisosPlanes || [],
+    advertencias: actual.advertencias,
+    ...r,
+    vencidas: undefined,
+    aceptacionesLimpiadas: limpiadas,
+    errorLimpieza,
+  };
+}
+
+/** Acepta en el MAESTRO todos los avisos pendientes de un curso ("COD|SEC"). */
+export async function aceptarAvisosCurso(dashboardId, curso, usuario = '') {
+  const periodo = await periodoDashboard(dashboardId);
+  const [datos, actual] = await Promise.all([datosHorariosCache(periodo), celdasHorasDashboard(dashboardId)]);
+  const lista = avisosPorAceptar(datos, actual.celdas, String(curso || ''));
+  if (lista === null) throw Object.assign(new Error(`El curso ${curso} no está en el MAESTRO.`), { status: 404 });
+  if (!lista.length) return { ok: true, aceptados: 0, registros: [] };
+  const registros = await web.aceptarAvisos(periodo, lista, usuario);
+  actualizarRevisionesCache(periodo, { agregar: Array.isArray(registros) ? registros : lista });
+  return { ok: true, aceptados: lista.length, registros };
+}
+
+/** Quita en el MAESTRO todas las aceptaciones de un curso ("COD|SEC"). */
+export async function quitarAvisosCurso(dashboardId, curso) {
+  const periodo = await periodoDashboard(dashboardId);
+  const datos = await datosHorariosCache(periodo);
+  const lista = aceptacionesDeCurso(datos, String(curso || ''));
+  if (!lista.length) return { ok: true, quitados: 0 };
+  await web.quitarAvisos(periodo, lista);
+  actualizarRevisionesCache(periodo, { quitar: lista });
+  return { ok: true, quitados: lista.length };
 }

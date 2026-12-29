@@ -5,8 +5,8 @@ import  pool  from '../db/pool.js';
  */
 async function crear(pruebaProgramableId, dashboardId, fecha, horaInicio = null, horaFin = null) {
   const result = await pool.query(
-    `INSERT INTO pruebas_registradas (prueba_programable_id, dashboard_id, fecha, hora_inicio, hora_fin)
-     VALUES ($1, $2, $3, $4, $5)
+    `INSERT INTO pruebas_registradas (prueba_programable_id, dashboard_id, fecha, hora_inicio, hora_fin, periodo)
+     VALUES ($1, $2, $3, $4, $5, (SELECT periodo FROM dashboards WHERE id = $2))
      RETURNING *`,
     [pruebaProgramableId, dashboardId, fecha, horaInicio, horaFin]
   );

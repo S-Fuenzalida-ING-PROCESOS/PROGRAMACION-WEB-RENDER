@@ -13,6 +13,7 @@ import { reevaluarConflictosPruebasDashboard } from "../services/conflict-detect
 import  pool  from "../db/pool.js";
 import { usarRespaldoDesdeHoja } from "../services/sheets-sync.service.js";
 import { obtenerPeriodoActual } from "../utils/periodo-utils.js";
+import { asegurarPeriodo, obtenerPeriodo, exigirDashboardEditable } from "../services/periodos.service.js";
 import { enriquecerConDatosWeb, registrarSincronizacion } from "../services/maestro-web.service.js";
 
 const router = express.Router();
@@ -55,11 +56,11 @@ router.get("/master.list", async (req, res) => {
  */
 router.post("/load-maestros", async (req, res) => {
   try {
-    // El dashboard indica a qué período pertenece la carga. Los dashboards de
-    // períodos anteriores no se recargan para no alterar su catálogo.
-    const { dashboardId } = req.body || {};
-    const periodoActual = obtenerPeriodoActual();
-    let periodo = periodoActual;
+    // La carga es de un período: el del dashboard, el indicado en "periodo" o,
+    // si no se indica, el período actual. Cada período lee su propio MAESTRO y
+    // solo se cargan períodos abiertos con MAESTRO configurado.
+    const { dashboardId, periodo: periodoPedido } = req.body || {};
+    let periodo = periodoPedido || obtenerPeriodoActual();
 
     if (dashboardId) {
       const dashResult = await pool.query(
@@ -70,18 +71,22 @@ router.post("/load-maestros", async (req, res) => {
         return res.status(404).json({ ok: false, error: "Dashboard no encontrado" });
       }
       periodo = dashResult.rows[0].periodo;
-      if (periodo !== periodoActual) {
-        return res.status(400).json({
-          ok: false,
-          error: `Este dashboard pertenece al período "${periodo}". Solo se puede cargar el maestro del período actual ("${periodoActual}").`,
-        });
-      }
+    } else if (periodo === obtenerPeriodoActual()) {
+      await asegurarPeriodo(periodo);
+    }
+
+    const infoPeriodo = await obtenerPeriodo(periodo);
+    if (!infoPeriodo || !infoPeriodo.editable) {
+      return res.status(400).json({
+        ok: false,
+        error: `No se puede cargar el maestro del período "${periodo}": ${infoPeriodo ? infoPeriodo.motivo : "el período no existe."}`,
+      });
     }
 
     // Obtener datos de maestro.listar
     console.log(`Llamando a maestro.listar en AppScript (período "${periodo}")...`);
-    const resultString = await callAppScript("maestro.listar");
-    console.log("Respuesta de maestro.listar recibida.",resultString);
+    const resultString = await callAppScript("maestro.listar", {}, { periodo });
+    console.log(`Respuesta de maestro.listar recibida (${String(resultString).length} caracteres).`);
     // Parsear el JSON string
     let maestrosData;
     try {
@@ -155,25 +160,14 @@ router.post("/usar-respaldo/:dashboardId", async (req, res) => {
   try {
     const { dashboardId } = req.params;
 
-    const dashResult = await pool.query(
-      `SELECT periodo FROM dashboards WHERE id = $1`,
-      [dashboardId]
-    );
-    if (dashResult.rows.length === 0) {
-      return res.status(404).json({ ok: false, error: "Dashboard no encontrado" });
-    }
-    if (dashResult.rows[0].periodo !== obtenerPeriodoActual()) {
-      return res.status(400).json({
-        ok: false,
-        error: `Este dashboard pertenece al período "${dashResult.rows[0].periodo}". El respaldo solo está disponible para el período actual.`,
-      });
-    }
+    const infoPeriodo = await exigirDashboardEditable(Number(dashboardId), res, "usar el respaldo en");
+    if (!infoPeriodo) return;
 
     const resultado = await usarRespaldoDesdeHoja(parseInt(dashboardId, 10));
 
     // Semestres por plan, LC y fila del MAESTRO; luego se recalculan los topes
     // y el dashboard queda marcado como igual al MAESTRO (para ACTUALIZAR MAESTRO).
-    const periodoDash = dashResult.rows[0].periodo;
+    const periodoDash = infoPeriodo.codigo;
     const enriquecido = await enriquecerConDatosWeb(periodoDash);
     let sincronizacion = null;
     if (enriquecido.ok) {

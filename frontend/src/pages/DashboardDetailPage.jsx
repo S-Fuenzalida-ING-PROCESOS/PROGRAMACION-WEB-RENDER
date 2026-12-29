@@ -10,6 +10,7 @@ import {
 } from '../services/api';
 import { TimeTable } from '../components/TimeTable';
 import { CalendarView } from '../components/CalendarView';
+import { ResumenCursos } from '../components/ResumenCursos';
 import { filtrarHorario, parseFechaLocal } from '../utils/filtros';
 import '../styles/DashboardDetail.css';
 
@@ -25,7 +26,7 @@ export function DashboardDetailPage() {
   const [horariosProgramables, setHorariosProgramables] = useState([]);
   const [mostrarHorarios, setMostrarHorarios] = useState(false);
   const [expandirTabla, setExpandirTabla] = useState(false);
-  const [vistaActual, setVistaActual] = useState('horarios'); // 'horarios' o 'calendario'
+  const [vistaActual, setVistaActual] = useState('horarios'); // 'horarios', 'calendario' o 'resumen'
   const [pruebasProgramables, setPruebasProgramables] = useState([]);
   const [pruebasRegistradas, setPruebasRegistradas] = useState([]);
   const [feriados, setFeriados] = useState([]);
@@ -332,7 +333,8 @@ export function DashboardDetailPage() {
           {dashboard?.periodo && (
             <p style={{ margin: '4px 0', color: esPeriodoActual ? '#2e7d32' : '#b26500' }}>
               Período: <strong>{dashboard.periodo}</strong>
-              {!esPeriodoActual && ' — dashboard de un período anterior: puedes ver y editar tu horario, pero no cargar ni exportar el maestro.'}
+              {dashboard.periodo_nombre && dashboard.periodo_nombre !== dashboard.periodo && ` · ${dashboard.periodo_nombre}`}
+              {!esPeriodoActual && ` — ${dashboard.periodo_motivo || 'solo lectura'}`}
             </p>
           )}
         </div>
@@ -351,6 +353,13 @@ export function DashboardDetailPage() {
         >
           📆 Calendario
         </button>
+        <button
+          className={`toggle-btn ${vistaActual === 'resumen' ? 'active' : ''}`}
+          onClick={() => setVistaActual('resumen')}
+          title="Estado de cada sección, topes y avisos aceptados (compartidos con el MAESTRO)"
+        >
+          📋 Resumen por curso
+        </button>
       </div>
 
       <div className="dashboard-controls">
@@ -358,7 +367,7 @@ export function DashboardDetailPage() {
           className="load-data-btn" 
           onClick={handleCargarDatos}
           disabled={cargandoDatos || !esPeriodoActual}
-          title={!esPeriodoActual ? 'Solo disponible para el período actual' : undefined}
+          title={!esPeriodoActual ? dashboard?.periodo_motivo : undefined}
         >
           {cargandoDatos ? 'Cargando datos...' : 'Cargar Datos'}
         </button>
@@ -366,7 +375,7 @@ export function DashboardDetailPage() {
           className="use-backup-btn" 
           onClick={handleUsarRespaldo}
           disabled={cargandoDatos || !esPeriodoActual}
-          title={!esPeriodoActual ? 'Solo disponible para el período actual' : undefined}
+          title={!esPeriodoActual ? dashboard?.periodo_motivo : undefined}
         >
           {cargandoDatos ? 'Procesando...' : 'Usar Respaldo'}
         </button>
@@ -386,7 +395,7 @@ export function DashboardDetailPage() {
           onClick={() => handleActualizarMaestro(false)}
           disabled={cargandoDatos || !esPeriodoActual}
           title={!esPeriodoActual
-            ? 'Solo disponible para el período actual'
+            ? dashboard?.periodo_motivo
             : 'Envía al MAESTRO las celdas de horario y evaluaciones que cambiaron en este dashboard'}
         >
           {cargandoDatos ? 'Procesando...' : '⬆ ACTUALIZAR MAESTRO'}
@@ -480,7 +489,16 @@ export function DashboardDetailPage() {
       )}
 
       <div className="dashboard-detail-layout">
-        {vistaActual === 'horarios' ? (
+        {vistaActual === 'resumen' ? (
+          <main className="dashboard-detail-main">
+            <ResumenCursos
+              dashboardId={parseInt(dashboardId)}
+              editable={esPeriodoActual}
+              usuario={user?.nombre || user?.mail || ''}
+              refreshKey={refreshKey}
+            />
+          </main>
+        ) : vistaActual === 'horarios' ? (
           <main className="dashboard-detail-main">
             <TimeTable 
               dashboardId={parseInt(dashboardId)} 

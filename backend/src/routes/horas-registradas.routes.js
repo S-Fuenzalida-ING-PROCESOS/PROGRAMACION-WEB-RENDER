@@ -7,6 +7,7 @@ import { BLOQUES, DIAS_NUMERO } from '../constants/horarios.js';
 import { calcularHorariosDestino } from '../utils/horario-utils.js';
 import { obtenerPeriodoActual } from '../utils/periodo-utils.js';
 import pool from '../db/pool.js';
+import { exigirPeriodoAbierto } from '../services/periodos.service.js';
 
 
 const router = express.Router();
@@ -94,6 +95,7 @@ router.get('/:dashboardId', async (req, res) => {
  */
 router.post('/', async (req, res) => {
   try {
+    if (!(await exigirPeriodoAbierto(res, 'dashboard', req.body?.dashboardId))) return;
     const { horaProgramableId, dashboardId, dia, bloqueIndex, semestreId, horarioEspecifico } = req.body;
     const esRestore = !!horarioEspecifico;
 
@@ -219,6 +221,7 @@ router.post('/', async (req, res) => {
  */
 router.put('/:id', async (req, res) => {
   try {
+    if (!(await exigirPeriodoAbierto(res, 'hora', req.params.id))) return;
     const { id } = req.params;
     const { dia, bloqueIndex } = req.body;
 
@@ -319,6 +322,7 @@ router.put('/:id', async (req, res) => {
  */
 router.delete('/:id', async (req, res) => {
   try {
+    if (!(await exigirPeriodoAbierto(res, 'hora', req.params.id))) return;
     const { id } = req.params;
     
     // Obtener el dashboardId antes de eliminar
@@ -387,6 +391,7 @@ router.delete('/:id', async (req, res) => {
  */
 router.delete('/dashboard/:dashboardId', async (req, res) => {
   try {
+    if (!(await exigirPeriodoAbierto(res, 'dashboard', req.params.dashboardId))) return;
     const { dashboardId } = req.params;
     const count = await horasRegistradasService.limpiarDashboard(dashboardId);
 

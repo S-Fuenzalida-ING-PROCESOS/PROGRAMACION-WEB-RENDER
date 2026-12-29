@@ -1,4 +1,5 @@
 import dotenv from "dotenv";
+import { urlMaestroPeriodo } from "../utils/periodo-utils.js";
 dotenv.config();
 
 const APPSCRIPT_URL = process.env.APPSCRIPT_URL;
@@ -19,7 +20,14 @@ function construirMensajeErrorAppScript(error, url, intentos) {
   const isTimeout = causeCode === 'UND_ERR_CONNECT_TIMEOUT' || error?.name === 'AbortError';
 
   let msg = `Error conectando con App Script tras ${intentos} intento(s): ${error.message}`;
-  msg += ` | URL: ${url}`;
+  // La URL lleva la clave en "key": nunca se muestra (el mensaje llega al navegador).
+  let urlSegura = String(url);
+  try {
+    const u = new URL(url);
+    if (u.searchParams.has('key')) u.searchParams.set('key', '***');
+    urlSegura = u.toString();
+  } catch { /* se deja tal cual */ }
+  msg += ` | URL: ${urlSegura}`;
 
   if (isTimeout) {
     msg += ` | Timeout=${APPSCRIPT_TIMEOUT_MS}ms.`;
@@ -51,8 +59,22 @@ async function fetchConRetry(url, options = {}) {
   throw new Error(construirMensajeErrorAppScript(ultimoError, url, maxIntentos));
 }
 
-export async function callAppScript(action, params = {}) {
-  const url = new URL(APPSCRIPT_URL);
+/**
+ * URL de Apps Script del MAESTRO del período (ver utils/periodo-utils.js).
+ * Sin período se usa APPSCRIPT_URL, como antes.
+ */
+export function urlAppScript(periodo = null) {
+  const u = periodo == null ? APPSCRIPT_URL : urlMaestroPeriodo(periodo);
+  if (!u) {
+    throw new Error(periodo == null
+      ? 'APPSCRIPT_URL no está configurada.'
+      : `El período "${periodo}" no tiene MAESTRO configurado (APPSCRIPT_URL / MAESTROS_POR_PERIODO).`);
+  }
+  return u;
+}
+
+export async function callAppScript(action, params = {}, { periodo = null } = {}) {
+  const url = new URL(urlAppScript(periodo));
 
   url.searchParams.append("action", action);
   url.searchParams.append("key", API_KEY);
@@ -125,8 +147,8 @@ export async function enviarPruebasASheets(diccionario) {
  * Se usa para las acciones web.* (misma lógica que las implementaciones de
  * Apps Script del plan B; ver MAESTRO-DRIVE/api_web.gs).
  */
-export async function callAppScriptJson(action, body = {}) {
-  const url = new URL(APPSCRIPT_URL);
+export async function callAppScriptJson(action, body = {}, { periodo = null } = {}) {
+  const url = new URL(urlAppScript(periodo));
   url.searchParams.append("action", action);
   url.searchParams.append("key", API_KEY);
 

@@ -349,8 +349,8 @@ async function insertarHorasRegistros(dashboardId, registrosHoras) {
 	let insertadas = 0;
 	for (const reg of registrosHoras) {
 		await pool.query(
-			`INSERT INTO horas_registradas (hora_programable_id, dashboard_id, dia_semana, hora_inicio, hora_fin, horario)
-			 VALUES ($1, $2, $3, $4, $5, $6)`,
+			`INSERT INTO horas_registradas (hora_programable_id, dashboard_id, dia_semana, hora_inicio, hora_fin, horario, periodo)
+			 VALUES ($1, $2, $3, $4, $5, $6, (SELECT periodo FROM dashboards WHERE id = $2))`,
 			[reg.horaProgramableId, dashboardId, reg.diaSemana, reg.horaInicio, reg.horaFin, reg.horario]
 		);
 		insertadas += 1;
@@ -362,8 +362,8 @@ async function insertarPruebasRegistros(dashboardId, registrosPruebas) {
 	let insertadas = 0;
 	for (const reg of registrosPruebas) {
 		await pool.query(
-			`INSERT INTO pruebas_registradas (prueba_programable_id, dashboard_id, fecha, hora_inicio, hora_fin)
-			 VALUES ($1, $2, $3, $4, $5)`,
+			`INSERT INTO pruebas_registradas (prueba_programable_id, dashboard_id, fecha, hora_inicio, hora_fin, periodo)
+			 VALUES ($1, $2, $3, $4, $5, (SELECT periodo FROM dashboards WHERE id = $2))`,
 			[reg.pruebaProgramableId, dashboardId, reg.fecha, reg.horaInicio, reg.horaFin]
 		);
 		insertadas += 1;
@@ -371,8 +371,9 @@ async function insertarPruebasRegistros(dashboardId, registrosPruebas) {
 	return insertadas;
 }
 
-async function obtenerMaestrosDesdeAppScript() {
-	const resultString = await callAppScript("maestro.listar");
+async function obtenerMaestrosDesdeAppScript(periodo) {
+	// Cada período lee su propio MAESTRO (utils/periodo-utils.js)
+	const resultString = await callAppScript("maestro.listar", {}, { periodo });
 
 	let maestrosData;
 	try {
@@ -404,7 +405,7 @@ export async function usarRespaldoDesdeHoja(dashboardId) {
 	const periodo = dashResult.rows[0].periodo;
 
 	// 1) Leer MAESTRO desde App Script
-	const maestrosData = await obtenerMaestrosDesdeAppScript();
+	const maestrosData = await obtenerMaestrosDesdeAppScript(periodo);
 
 	// 2) Extraer respaldo bruto desde la hoja (antes de mutar BD)
 	const rawHoras = extraerEntradasHorasDesdeMaestro(maestrosData);

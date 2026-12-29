@@ -8,8 +8,8 @@ async function crear(horaProgramableId, dashboardId, diaNumero, bloqueIndex, hor
   const diaSemana = dias[diaNumero] || 'Lunes';
 
   const result = await pool.query(
-    `INSERT INTO horas_registradas (hora_programable_id, dashboard_id, dia_semana, hora_inicio, hora_fin, horario)
-     VALUES ($1, $2, $3, $4, $5, $6)
+    `INSERT INTO horas_registradas (hora_programable_id, dashboard_id, dia_semana, hora_inicio, hora_fin, horario, periodo)
+     VALUES ($1, $2, $3, $4, $5, $6, (SELECT periodo FROM dashboards WHERE id = $2))
      RETURNING *`,
     [horaProgramableId, dashboardId, diaSemana, horaInicio, horaFin, horario]
   );

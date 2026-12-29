@@ -98,13 +98,17 @@ export const dashboardService = {
     return res.json();
   },
 
-  async createDashboard(nombre, userId, fechaInicio, fechaFin) {
+  /** periodo: código del período (p. ej. 202710); sin él, el período actual. */
+  async createDashboard(nombre, userId, fechaInicio, fechaFin, periodo = null) {
     const res = await fetch(`${API_URL}/dashboards`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nombre, usuario_id: userId, fecha_inicio: fechaInicio, fecha_fin: fechaFin })
+      body: JSON.stringify({ nombre, usuario_id: userId, fecha_inicio: fechaInicio, fecha_fin: fechaFin, periodo })
     });
-    if (!res.ok) throw new Error('Error creando dashboard');
+    if (!res.ok) {
+      const err = await res.json().catch(() => null);
+      throw new Error(err?.error || 'Error creando dashboard');
+    }
     return res.json();
   },
 
@@ -355,6 +359,76 @@ export const maestroService = {
     const data = await res.json().catch(() => ({}));
     if (!res.ok && res.status !== 409) throw new Error(data.error || 'Error actualizando el MAESTRO');
     return { status: res.status, data };
+  },
+
+  /**
+   * Resumen por curso con avisos (topes, distribución, JORNADA, horario
+   * protegido) y aceptaciones guardadas en el MAESTRO (hoja AVISOS ACEPTADOS).
+   */
+  async revision(dashboardId) {
+    const res = await fetch(`${API_URL}/maestro/revision/${dashboardId}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Error leyendo la revisión');
+    return data;
+  },
+
+  /** Acepta los avisos pendientes de un curso ("COD|SEC"). */
+  async aceptarAvisos(dashboardId, curso, usuario = '') {
+    const res = await fetch(`${API_URL}/maestro/revision/${dashboardId}/aceptar`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ curso, usuario }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'No se pudo aceptar');
+    return data;
+  },
+
+  /** Quita las aceptaciones de un curso ("COD|SEC"). */
+  async quitarAvisos(dashboardId, curso) {
+    const res = await fetch(`${API_URL}/maestro/revision/${dashboardId}/quitar`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ curso }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'No se pudo quitar la aceptación');
+    return data;
+  },
+};
+
+// ==================== PERÍODOS ====================
+// Cada período (p. ej. 202710) tiene sus propios dashboards, cursos y MAESTRO.
+export const periodosService = {
+  /** { actual, periodos: [{ codigo, nombre, estado, editable, motivo, tiene_maestro, dashboards, cursos }] } */
+  async listar() {
+    const res = await fetch(`${API_URL}/periodos`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Error obteniendo períodos');
+    return data;
+  },
+
+  async crear({ codigo, nombre, fecha_inicio, fecha_fin, adminPassword }) {
+    const res = await fetch(`${API_URL}/periodos`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ codigo, nombre, fecha_inicio, fecha_fin, adminPassword }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Error creando el período');
+    return data;
+  },
+
+  /** cambios: { nombre, estado: 'abierto'|'cerrado', fecha_inicio, fecha_fin } */
+  async actualizar(codigo, cambios, adminPassword) {
+    const res = await fetch(`${API_URL}/periodos/${encodeURIComponent(codigo)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...cambios, adminPassword }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Error actualizando el período');
+    return data;
   },
 };
 

@@ -1,28 +1,56 @@
 import express from 'express';
 import  pool  from '../db/pool.js';
 import { obtenerPeriodoActual } from '../utils/periodo-utils.js';
+import { listarPeriodos, obtenerPeriodo, asegurarPeriodo } from '../services/periodos.service.js';
+
+/**
+ * Agrega a cada dashboard los datos de su período:
+ *   periodo_actual    true si se puede editar y enviar al MAESTRO (período
+ *                     abierto con MAESTRO configurado). Se mantiene el nombre
+ *                     por compatibilidad con el frontend.
+ *   periodo_editable  igual que periodo_actual
+ *   periodo_motivo    por qué no se puede editar
+ *   periodo_nombre, periodo_estado, periodo_es_actual (el período por defecto)
+ */
+async function conPeriodo(rows) {
+  const periodos = new Map((await listarPeriodos()).map((p) => [p.codigo, p]));
+  return rows.map((d) => {
+    const p = periodos.get(d.periodo);
+    return {
+      ...d,
+      periodo_actual: !!p?.editable,
+      periodo_editable: !!p?.editable,
+      periodo_motivo: p ? p.motivo : 'El período no existe.',
+      periodo_nombre: p?.nombre || d.periodo,
+      periodo_estado: p?.estado || null,
+      periodo_es_actual: d.periodo === obtenerPeriodoActual(),
+    };
+  });
+}
 
 const router = express.Router();
 
 // Obtener dashboards de un usuario
 router.get('/', async (req, res) => {
   try {
-    const { usuario_id } = req.query;
+    const { usuario_id, periodo } = req.query;
 
     if (!usuario_id) {
       return res.status(400).json({ error: 'usuario_id es requerido' });
     }
 
+    const valores = [usuario_id];
+    let filtro = '';
+    if (periodo) {
+      valores.push(String(periodo));
+      filtro = ' AND periodo = $2';
+    }
     const result = await pool.query(
-      'SELECT id, nombre, usuario_id, fecha_inicio, fecha_fin, periodo, feriados, created_at, updated_at FROM dashboards WHERE usuario_id = $1 ORDER BY created_at DESC',
-      [usuario_id]
+      `SELECT id, nombre, usuario_id, fecha_inicio, fecha_fin, periodo, feriados, created_at, updated_at FROM dashboards WHERE usuario_id = $1${filtro} ORDER BY periodo DESC, created_at DESC`,
+      valores
     );
 
-    const periodoActual = obtenerPeriodoActual();
-    res.json(result.rows.map(d => ({
-      ...d,
-      periodo_actual: d.periodo === periodoActual,
-    })));
+    res.json(await conPeriodo(result.rows));
   } catch (error) {
     console.error('Error obteniendo dashboards:', error);
     res.status(500).json({ error: 'Error interno del servidor' });
@@ -43,11 +71,8 @@ router.get('/:id', async (req, res) => {
       return res.status(404).json({ error: 'Dashboard no encontrado' });
     }
 
-    const dashboard = result.rows[0];
-    res.json({
-      ...dashboard,
-      periodo_actual: dashboard.periodo === obtenerPeriodoActual(),
-    });
+    const [dashboard] = await conPeriodo(result.rows);
+    res.json(dashboard);
   } catch (error) {
     console.error('Error obteniendo dashboard:', error);
     res.status(500).json({ error: 'Error interno del servidor' });
@@ -61,6 +86,18 @@ router.post('/', async (req, res) => {
 
     if (!nombre || !usuario_id) {
       return res.status(400).json({ error: 'Nombre y usuario_id son requeridos' });
+    }
+
+    // Cada dashboard pertenece a un período: el elegido o, si no se indica,
+    // el período actual. Solo se crean dashboards en períodos abiertos.
+    const periodo = String(req.body.periodo || obtenerPeriodoActual());
+    if (periodo === obtenerPeriodoActual()) await asegurarPeriodo(periodo);
+    const infoPeriodo = await obtenerPeriodo(periodo);
+    if (!infoPeriodo) {
+      return res.status(400).json({ error: `El período "${periodo}" no existe. Créalo primero en Períodos.` });
+    }
+    if (infoPeriodo.estado === 'cerrado') {
+      return res.status(400).json({ error: `El período "${periodo}" está cerrado; no se pueden crear dashboards en él.` });
     }
 
     // Verificar que el usuario existe
@@ -77,10 +114,11 @@ router.post('/', async (req, res) => {
       `INSERT INTO dashboards (nombre, usuario_id, fecha_inicio, fecha_fin, periodo)
        VALUES ($1, $2, $3, $4, $5)
        RETURNING id, nombre, usuario_id, fecha_inicio, fecha_fin, periodo, feriados, created_at, updated_at`,
-      [nombre, usuario_id, fecha_inicio || null, fecha_fin || null, obtenerPeriodoActual()]
+      [nombre, usuario_id, fecha_inicio || null, fecha_fin || null, periodo]
     );
 
-    res.status(201).json({ ...result.rows[0], periodo_actual: true });
+    const [dashboard] = await conPeriodo(result.rows);
+    res.status(201).json(dashboard);
   } catch (error) {
     console.error('Error creando dashboard:', error);
     res.status(500).json({ error: 'Error interno del servidor' });
@@ -120,7 +158,7 @@ router.put('/:id', async (req, res) => {
     valores.push(id);
 
     const result = await pool.query(
-      `UPDATE dashboards SET ${campos.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = $${index} RETURNING id, nombre, usuario_id, fecha_inicio, fecha_fin, feriados, created_at, updated_at`,
+      `UPDATE dashboards SET ${campos.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = $${index} RETURNING id, nombre, usuario_id, fecha_inicio, fecha_fin, periodo, feriados, created_at, updated_at`,
       valores
     );
 
@@ -128,7 +166,7 @@ router.put('/:id', async (req, res) => {
       return res.status(404).json({ error: 'Dashboard no encontrado' });
     }
 
-    res.json(result.rows[0]);
+    res.json((await conPeriodo(result.rows))[0]);
   } catch (error) {
     console.error('Error actualizando dashboard:', error);
     res.status(500).json({ error: 'Error interno del servidor' });
@@ -191,11 +229,11 @@ router.patch('/:id/feriados', async (req, res) => {
 
     const result = await pool.query(
       `UPDATE dashboards SET feriados = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2
-       RETURNING id, nombre, usuario_id, fecha_inicio, fecha_fin, feriados, created_at, updated_at`,
+       RETURNING id, nombre, usuario_id, fecha_inicio, fecha_fin, periodo, feriados, created_at, updated_at`,
       [JSON.stringify(feriados), id]
     );
 
-    res.json(result.rows[0]);
+    res.json((await conPeriodo(result.rows))[0]);
   } catch (error) {
     console.error('Error toggling feriado:', error);
     res.status(500).json({ error: 'Error interno del servidor' });

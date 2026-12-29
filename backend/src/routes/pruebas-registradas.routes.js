@@ -4,6 +4,7 @@ import * as pruebasRegistradasService from '../services/pruebas-registradas.serv
 import * as appScriptService from '../services/appscript.service.js';
 import { reevaluarConflictosPruebasDashboard } from '../services/conflict-detector-pruebas.service.js';
 import { obtenerPeriodoActual } from '../utils/periodo-utils.js';
+import { exigirPeriodoAbierto } from '../services/periodos.service.js';
 
 const router = express.Router();
 
@@ -55,6 +56,7 @@ router.get('/rango/:dashboardId', async (req, res) => {
  */
 router.post('/', async (req, res) => {
   try {
+    if (!(await exigirPeriodoAbierto(res, 'dashboard', req.body?.dashboardId))) return;
     const { pruebaProgramableId, dashboardId, fecha, horaInicio, horaFin } = req.body;
 
     if (!pruebaProgramableId || !dashboardId || !fecha) {
@@ -134,6 +136,7 @@ router.post('/', async (req, res) => {
  */
 router.put('/:id', async (req, res) => {
   try {
+    if (!(await exigirPeriodoAbierto(res, 'prueba', req.params.id))) return;
     const { id } = req.params;
     const { fecha, horaInicio, horaFin } = req.body;
 
@@ -164,6 +167,7 @@ router.put('/:id', async (req, res) => {
  */
 router.delete('/:id', async (req, res) => {
   try {
+    if (!(await exigirPeriodoAbierto(res, 'prueba', req.params.id))) return;
     const { id } = req.params;
     
     // Obtener dashboard_id antes de eliminar
@@ -196,6 +200,7 @@ router.delete('/:id', async (req, res) => {
  */
 router.delete('/dashboard/:dashboardId', async (req, res) => {
   try {
+    if (!(await exigirPeriodoAbierto(res, 'dashboard', req.params.dashboardId))) return;
     const { dashboardId } = req.params;
     const count = await pruebasRegistradasService.limpiarDashboard(dashboardId);
 
