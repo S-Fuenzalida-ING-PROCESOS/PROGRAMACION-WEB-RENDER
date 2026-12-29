@@ -119,3 +119,32 @@ export async function enviarPruebasASheets(diccionario) {
     throw new Error(`Error enviando pruebas a Google Sheets: ${err.message}`);
   }
 }
+/**
+ * Llama una acción del Apps Script por POST con cuerpo JSON y devuelve el
+ * objeto respondido. Lanza un error si la respuesta trae { error }.
+ * Se usa para las acciones web.* (misma lógica que las implementaciones de
+ * Apps Script del plan B; ver MAESTRO-DRIVE/api_web.gs).
+ */
+export async function callAppScriptJson(action, body = {}) {
+  const url = new URL(APPSCRIPT_URL);
+  url.searchParams.append("action", action);
+  url.searchParams.append("key", API_KEY);
+
+  const response = await fetchConRetry(url.toString(), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const text = await response.text();
+
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error(`Respuesta no válida de Apps Script para ${action}: ${text.slice(0, 200)}`);
+  }
+  if (data && data.error) {
+    throw new Error(`Apps Script (${action}): ${data.error}`);
+  }
+  return data;
+}

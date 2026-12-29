@@ -56,7 +56,7 @@ export default {
 
         const detalles = [];
         for (const par of paresComunes) {
-          detalles.push(`${par.especialidad} semestre ${par.semestre}`);
+          detalles.push(`${par.especialidad} semestre ${par.semestre}${par.planes ? ` (${par.planes.join(', ')})` : ''}`);
         }
 
         const semestresInvolucrados = [...new Set(paresComunes.map(p => p.semestre))];

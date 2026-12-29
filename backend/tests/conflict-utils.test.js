@@ -106,3 +106,34 @@ describe('conflictosDeSemestre', () => {
     expect(conflictosDeSemestre({ ICI: '10a' }, { IOC: '10a' }).hayConflicto).toBe(false);
   });
 });
+
+describe('conflictosDeSemestre por plan de estudio', () => {
+  // Macroeconomía: ICI 6 en PE2027, ICI 7 en PE2026
+  const macro = [
+    { nombre: 'ICI', semestre: '6', planes: ['PE2027'] },
+    { nombre: 'ICI', semestre: '7', planes: ['PE2026'] },
+  ];
+
+  it('topa con un curso del mismo semestre y plan', () => {
+    const r = conflictosDeSemestre(macro, [{ nombre: 'ICI', semestre: '6', planes: ['PE2027'] }]);
+    expect(r.hayConflicto).toBe(true);
+    expect(r.paresComunes).toEqual([{ especialidad: 'ICI', semestre: '6', planes: ['PE2027'] }]);
+  });
+
+  it('no topa si comparten semestre pero no plan', () => {
+    const r = conflictosDeSemestre(macro, [{ nombre: 'ICI', semestre: '6', planes: ['PE2023'] }]);
+    expect(r.hayConflicto).toBe(false);
+  });
+
+  it('un curso sin planes se compara con todos los planes', () => {
+    const r = conflictosDeSemestre(macro, [{ nombre: 'ICI', semestre: '7' }]);
+    expect(r.hayConflicto).toBe(true);
+    expect(r.paresComunes[0].planes).toEqual(['PE2026']);
+  });
+
+  it('sin planes en ninguno de los dos se comporta como antes', () => {
+    const r = conflictosDeSemestre({ ICI: '7' }, [{ nombre: 'ICI', semestre: '7' }]);
+    expect(r.hayConflicto).toBe(true);
+    expect(r.paresComunes[0].planes).toBeUndefined();
+  });
+});

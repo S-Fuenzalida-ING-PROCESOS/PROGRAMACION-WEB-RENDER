@@ -30,9 +30,30 @@ function parseSemestreToken(valor) {
 }
 
 /**
- * Extrae pares (especialidad, semestre) desde especialidades_semestres.
+ * Planes de estudio de un item: lista de "PE2026", ... o null (= todos los planes).
+ */
+function normalizarPlanes(planes) {
+  if (!Array.isArray(planes) || planes.length === 0) return null;
+  const out = [...new Set(planes.map(p => String(p).trim().toUpperCase()).filter(Boolean))].sort();
+  return out.length ? out : null;
+}
+
+/**
+ * Planes en común entre dos pares. null = todos los planes.
+ * Devuelve null (todos), la lista en común, o [] si no comparten ningún plan.
+ */
+export function planesComunes(a, b) {
+  if (!a) return b || null;
+  if (!b) return a;
+  return a.filter(p => b.includes(p));
+}
+
+/**
+ * Extrae pares (especialidad, semestre, planes) desde especialidades_semestres.
  * El semestre se guarda como token que conserva la mención: "10A", "10", etc.
- * Soporta { ICI: '10a', 'PLAN COMUN': [2, 3] } y [{ nombre: 'ICI', semestre: '10a' }].
+ * Soporta { ICI: '10a', 'PLAN COMUN': [2, 3] } y
+ * [{ nombre: 'ICI', semestre: '10a', planes: ['PE2026', 'PE2027'] }].
+ * planes es opcional: sin planes (o null) el par vale para todos los planes.
  */
 export function extraerParesEspecialidadSemestre(especialidades_semestres) {
   if (!especialidades_semestres) return [];
@@ -50,7 +71,8 @@ export function extraerParesEspecialidadSemestre(especialidades_semestres) {
         const especialidad = normalizarNombreEspecialidad(item.nombre);
         const semestre = normalizarSemestreToken(item.semestre);
         if (especialidad && semestre != null) {
-          pares.push({ especialidad, semestre });
+          const planes = normalizarPlanes(item.planes);
+          pares.push(planes ? { especialidad, semestre, planes } : { especialidad, semestre });
         }
       } else {
         const semestre = normalizarSemestreToken(item);
@@ -81,10 +103,12 @@ export function extraerParesEspecialidadSemestre(especialidades_semestres) {
 }
 
 /**
- * Compara los semestres de dos cursos considerando carrera y mención:
+ * Compara los semestres de dos cursos considerando carrera, mención y plan:
  * - mismo número de semestre y misma carrera
  * - y (algún lado sin mención o la misma mención)
+ * - y al menos un plan de estudio en común (un par sin planes vale para todos)
  * El semestre sin mención ("10") es transversal a las menciones de su carrera.
+ * Así, Macroeconomía en ICI 6 del PE2027 solo topa con cursos de ICI 6 del PE2027.
  */
 export function conflictosDeSemestre(esp1, esp2) {
   const pares1 = extraerParesEspecialidadSemestre(esp1);
@@ -105,12 +129,15 @@ export function conflictosDeSemestre(esp1, esp2) {
       if (semA.numero !== semB.numero) continue;
       if (semA.sufijo && semB.sufijo && semA.sufijo !== semB.sufijo) continue;
 
+      const planes = planesComunes(a.planes || null, b.planes || null);
+      if (planes && planes.length === 0) continue;
+
       const token = semA.sufijo ? a.semestre : b.semestre;
-      const clave = `${a.especialidad}|${token}`;
+      const clave = `${a.especialidad}|${token}|${planes ? planes.join(',') : '*'}`;
       if (vistos.has(clave)) continue;
 
       vistos.add(clave);
-      paresComunes.push({ especialidad: a.especialidad, semestre: token });
+      paresComunes.push(planes ? { especialidad: a.especialidad, semestre: token, planes } : { especialidad: a.especialidad, semestre: token });
     }
   }
 

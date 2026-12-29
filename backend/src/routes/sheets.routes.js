@@ -13,6 +13,7 @@ import { reevaluarConflictosPruebasDashboard } from "../services/conflict-detect
 import  pool  from "../db/pool.js";
 import { usarRespaldoDesdeHoja } from "../services/sheets-sync.service.js";
 import { obtenerPeriodoActual } from "../utils/periodo-utils.js";
+import { enriquecerConDatosWeb, registrarSincronizacion } from "../services/maestro-web.service.js";
 
 const router = express.Router();
 
@@ -104,6 +105,10 @@ router.post("/load-maestros", async (req, res) => {
     // Procesar y crear horarios del período
     const resultadoMaestros = await procesarMaestrosYCrearHorarios(maestrosData, periodo);
 
+    // Semestres por plan de estudio, LC y fila del MAESTRO (acción web.horarios.datos).
+    // Si la API web.* aún no está publicada, la carga sigue como antes.
+    const enriquecido = await enriquecerConDatosWeb(periodo);
+
     // Re-evaluar conflictos solo de los dashboards del período cargado
     const dashboardsResult = await pool.query(
       `SELECT id FROM dashboards WHERE periodo = $1`,
@@ -120,9 +125,16 @@ router.post("/load-maestros", async (req, res) => {
       mensaje += `. ${resultadoMaestros.desactivados} curso(s)/prueba(s) ya no vienen en el maestro y se conservaron ocultos: ${resultadoMaestros.detalleDesactivados.join(", ")}`;
     }
 
+    if (!enriquecido.ok) {
+      mensaje += `. Aviso: no se pudieron leer los semestres por plan de estudio (${enriquecido.error}); los topes se revisan sin plan.`;
+    } else if (enriquecido.avisosPlanes.length) {
+      mensaje += `. Planes de estudio: ${enriquecido.avisosPlanes.join(' ')}`;
+    }
+
     res.json({
       ok: true,
       mensaje,
+      planes: enriquecido.ok ? { actualizados: enriquecido.actualizados, avisos: enriquecido.avisosPlanes } : { error: enriquecido.error },
       horariosCreados: resultadoMaestros,
       desactivados: resultadoMaestros.detalleDesactivados || [],
     });
@@ -159,6 +171,21 @@ router.post("/usar-respaldo/:dashboardId", async (req, res) => {
 
     const resultado = await usarRespaldoDesdeHoja(parseInt(dashboardId, 10));
 
+    // Semestres por plan, LC y fila del MAESTRO; luego se recalculan los topes
+    // y el dashboard queda marcado como igual al MAESTRO (para ACTUALIZAR MAESTRO).
+    const periodoDash = dashResult.rows[0].periodo;
+    const enriquecido = await enriquecerConDatosWeb(periodoDash);
+    let sincronizacion = null;
+    if (enriquecido.ok) {
+      await reevaluarConflictosDashboard(parseInt(dashboardId, 10));
+      await reevaluarConflictosPruebasDashboard(parseInt(dashboardId, 10));
+      try {
+        sincronizacion = await registrarSincronizacion(parseInt(dashboardId, 10), { datosHorarios: enriquecido.datos });
+      } catch (e) {
+        sincronizacion = { error: e.message };
+      }
+    }
+
     res.json({
       ok: true,
       mensaje: "Respaldo aplicado correctamente",
@@ -171,7 +198,12 @@ router.post("/usar-respaldo/:dashboardId", async (req, res) => {
         pruebasCalendarioEliminadas: resultado.pruebasCalendarioEliminadas,
         conflictosHoras: resultado.conflictosHoras,
         conflictosPruebas: resultado.conflictosPruebas,
-        advertencias: resultado.advertencias,
+        advertencias: [
+          ...resultado.advertencias,
+          ...(enriquecido.ok ? enriquecido.avisosPlanes : [`No se pudieron leer los semestres por plan de estudio (${enriquecido.error}); los topes se revisan sin plan y no se podrá usar ACTUALIZAR MAESTRO hasta publicar la API web.* de Apps Script.`]),
+          ...(sincronizacion && sincronizacion.error ? [`No se pudo registrar la sincronización con el MAESTRO: ${sincronizacion.error}`] : []),
+        ],
+        sincronizacion,
       },
       horarios: resultado.horarios,
       pruebas: resultado.pruebas,
