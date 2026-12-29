@@ -330,3 +330,31 @@ export const pruebasRegistradasService = {
     return res.json();
   }
 };
+
+// ==================== SINCRONIZACIÓN CON EL MAESTRO ====================
+// Misma lógica que las implementaciones de Apps Script del plan B (acciones web.*).
+export const maestroService = {
+  /** Celdas con cambios sin enviar: { sincronizado, horas, pruebas, advertencias } */
+  async pendientes(dashboardId) {
+    const res = await fetch(`${API_URL}/maestro/pendientes/${dashboardId}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Error consultando cambios pendientes');
+    return data;
+  },
+
+  /**
+   * ACTUALIZAR MAESTRO. No lanza error en 409: devuelve { status: 409, data }
+   * para que la página pida confirmación y reintente con forzar.
+   */
+  async actualizar(dashboardId, { forzar = false, usuario = '', solo = null } = {}) {
+    const res = await fetch(`${API_URL}/maestro/actualizar/${dashboardId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ forzar, usuario, solo }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok && res.status !== 409) throw new Error(data.error || 'Error actualizando el MAESTRO');
+    return { status: res.status, data };
+  },
+};
+

@@ -4,9 +4,9 @@ import { useAuth } from '../hooks/useAuth';
 import { 
   dashboardService, 
   sheetsService, 
-  horasRegistradasService,
   pruebasProgramablesService,
-  pruebasRegistradasService
+  pruebasRegistradasService,
+  maestroService
 } from '../services/api';
 import { TimeTable } from '../components/TimeTable';
 import { CalendarView } from '../components/CalendarView';
@@ -16,7 +16,7 @@ import '../styles/DashboardDetail.css';
 export function DashboardDetailPage() {
   const { dashboardId } = useParams();
   const navigate = useNavigate();
-  const { user: _user } = useAuth();
+  const { user } = useAuth();
   const [dashboard, setDashboard] = useState(null);
   const [horasRegistradas, setHorasRegistradas] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -34,6 +34,8 @@ export function DashboardDetailPage() {
   const [filtroEspecialidad, setFiltroEspecialidad] = useState('TODOS'); // ICI, IOC, ICE, ICC, ICA, ICQ, TODOS
   const [filtroSemestre, setFiltroSemestre] = useState([]); // [] = todos, [1,2,3] = filtrados
   const [refreshKey, setRefreshKey] = useState(0);
+  // Cambios del dashboard aún no enviados al MAESTRO
+  const [pendientes, setPendientes] = useState(null);
 
   const loadDashboard = useCallback(async () => {
     try {
@@ -136,6 +138,7 @@ export function DashboardDetailPage() {
       // Forzar recarga de horas registradas en la grilla
       setRefreshKey(prev => prev + 1);
       await cargarPruebasRegistradas();
+      await cargarPendientes();
 
       const resumen = respuesta.resumen || {};
       const advertencias = Array.isArray(resumen.advertencias) ? resumen.advertencias : [];
@@ -182,39 +185,82 @@ export function DashboardDetailPage() {
     return filtrarHorario(horario, filtroEspecialidad, filtroSemestre);
   };
 
-  const handleEnviarDatos = async () => {
+  const cargarPendientes = useCallback(async () => {
     try {
-      setCargandoDatos(true);
-      setError('');
-      
-      // Enviar el diccionario de horas registradas a Google Sheets
-      const resultado = await horasRegistradasService.enviarDiccionarioAGoogleSheets(dashboardId);
-      
-      // Mostrar en consola
-      console.log('Respuesta de Google Sheets:');
-      console.log(resultado);
-      
-      alert('Datos enviados correctamente a Google Sheets');
+      setPendientes(await maestroService.pendientes(dashboardId));
     } catch (err) {
-      setError(err.message);
-      console.error('Error al enviar datos:', err);
-      alert(`Error: ${err.message}`);
-    } finally {
-      setCargandoDatos(false);
+      console.warn('No se pudieron consultar los cambios pendientes:', err.message);
+      setPendientes(null);
     }
-  };
+  }, [dashboardId]);
 
-  const handleEnviarPruebas = async () => {
+  // Se actualiza al cargar, tras cada recarga de la grilla y cada 15 s
+  // (los movimientos se guardan en el dashboard desde la grilla y el calendario).
+  useEffect(() => {
+    if (!dashboardId) return undefined;
+    cargarPendientes();
+    const t = setInterval(cargarPendientes, 15000);
+    return () => clearInterval(t);
+  }, [dashboardId, refreshKey, pruebasRegistradas, cargarPendientes]);
+
+  const totalPendientes = pendientes ? (pendientes.horas || 0) + (pendientes.pruebas || 0) : 0;
+
+  /**
+   * ACTUALIZAR MAESTRO: envía solo las celdas (curso y día, o curso y fecha) que
+   * cambiaron en el dashboard. Las copia a los no mandantes de la LC y las anota
+   * en la hoja LOG CAMBIOS. Si alguien editó esas celdas en el MAESTRO, pregunta
+   * antes de sobrescribir.
+   */
+  const handleActualizarMaestro = async (forzar = false) => {
     try {
       setCargandoDatos(true);
       setError('');
-      const resultado = await pruebasRegistradasService.enviarPruebasAGoogleSheets(dashboardId);
-      console.log('Respuesta de Google Sheets (pruebas):', resultado);
-      alert('Pruebas enviadas correctamente a Google Sheets');
+      const usuario = user?.nombre || user?.mail || '';
+      const { status, data } = await maestroService.actualizar(dashboardId, { forzar, usuario });
+
+      if (status === 409) {
+        const parte = data.parte === 'pruebas' ? 'evaluaciones' : 'horario';
+        let pregunta;
+        if (data.sinSincronizar) {
+          pregunta = `Este dashboard nunca se sincronizó con el MAESTRO ("Usar Respaldo").\n\n`
+            + `Se escribirán en el MAESTRO ${data.celdas} celda(s) de ${parte} con lo que tiene el dashboard, `
+            + `reemplazando lo que haya en ellas.\n\n¿Continuar?`;
+        } else {
+          const dias = { 1: 'Lun', 2: 'Mar', 3: 'Mié', 4: 'Jue', 5: 'Vie' };
+          const lista = (data.conflictos || []).slice(0, 15)
+            .map(c => `• ${c.codigo}-${c.seccion} ${c.date || dias[c.dia] || ''}: ahora dice "${c.actual || '(vacío)'}"`).join('\n');
+          const mas = (data.conflictos || []).length > 15 ? `\n… y ${data.conflictos.length - 15} más` : '';
+          pregunta = `Estas celdas de ${parte} cambiaron en el MAESTRO desde la última sincronización (alguien más las editó):\n\n`
+            + `${lista}${mas}\n\n¿Reemplazarlas con lo que tiene el dashboard?\n\nCancelar = no se envía nada.`;
+        }
+        if (window.confirm(pregunta)) {
+          setCargandoDatos(false);
+          return handleActualizarMaestro(true);
+        }
+        return;
+      }
+
+      const partes = [];
+      const resumir = (r, nombre) => {
+        if (!r || r.sinCambios) return;
+        let t = `${nombre}: ${r.celdas} celda(s)`;
+        if (r.replicadas) t += `, ${r.replicadas} copiada(s) a no mandantes (LC)`;
+        if (r.log) t += `. LOG CAMBIOS: ${r.log.filas} cambio(s), envío ${r.log.envio}`;
+        if (r.logError) t += `. No se pudo escribir en LOG CAMBIOS: ${r.logError}`;
+        partes.push(t);
+      };
+      resumir(data.horas, 'Horario');
+      resumir(data.pruebas, 'Evaluaciones');
+      const advertencias = [...(data.horas?.advertencias || []), ...(data.pruebas?.advertencias || [])];
+      let mensaje = partes.length ? `✓ MAESTRO actualizado.\n${partes.join('\n')}` : 'No hay cambios para enviar: el dashboard coincide con el MAESTRO.';
+      if (advertencias.length) mensaje += `\n\nNo se enviaron (revisa la consola): ${advertencias.length}`;
+      if (advertencias.length) console.warn('Advertencias ACTUALIZAR MAESTRO:', advertencias);
+      alert(mensaje);
+      await cargarPendientes();
     } catch (err) {
       setError(err.message);
-      console.error('Error al enviar pruebas:', err);
-      alert(`Error: ${err.message}`);
+      console.error('Error al actualizar el MAESTRO:', err);
+      alert(`No se pudo actualizar el MAESTRO: ${err.message}\nLos cambios siguen en el dashboard; puedes reintentar.`);
     } finally {
       setCargandoDatos(false);
     }
@@ -327,31 +373,34 @@ export function DashboardDetailPage() {
         {horariosProgramables.length > 0 && (
           <>
             <button 
-              className="send-data-btn" 
-              onClick={handleEnviarDatos}
-              disabled={cargandoDatos || !esPeriodoActual}
-              title={!esPeriodoActual ? 'Solo disponible para el período actual' : undefined}
-            >
-              {cargandoDatos ? 'Procesando...' : 'Enviar Datos'}
-            </button>
-            <button 
               className="update-calendar-btn" 
               onClick={handleActualizarCalendario}
               disabled={cargandoDatos}
             >
               {cargandoDatos ? 'Procesando...' : 'Actualizar Calendario'}
             </button>
-            {pruebasRegistradas.length > 0 && (
-              <button 
-                className="send-pruebas-btn" 
-                onClick={handleEnviarPruebas}
-                disabled={cargandoDatos || !esPeriodoActual}
-                title={!esPeriodoActual ? 'Solo disponible para el período actual' : undefined}
-              >
-                {cargandoDatos ? 'Enviando...' : 'Enviar Pruebas'}
-              </button>
-            )}
           </>
+        )}
+        <button
+          className="send-data-btn actualizar-maestro-btn"
+          onClick={() => handleActualizarMaestro(false)}
+          disabled={cargandoDatos || !esPeriodoActual}
+          title={!esPeriodoActual
+            ? 'Solo disponible para el período actual'
+            : 'Envía al MAESTRO las celdas de horario y evaluaciones que cambiaron en este dashboard'}
+        >
+          {cargandoDatos ? 'Procesando...' : '⬆ ACTUALIZAR MAESTRO'}
+        </button>
+        {pendientes && (
+          <span
+            className={`maestro-pendientes ${totalPendientes ? 'hay' : ''}`}
+            title={pendientes.sincronizado ? '' : 'Este dashboard aún no se sincroniza con el MAESTRO: usa "Usar Respaldo" para partir desde el horario actual del MAESTRO.'}
+          >
+            {totalPendientes
+              ? `✎ ${totalPendientes} celda(s) sin enviar (${pendientes.horas || 0} de horario, ${pendientes.pruebas || 0} de evaluaciones)`
+              : '✓ MAESTRO al día'}
+            {!pendientes.sincronizado && ' · sin sincronizar'}
+          </span>
         )}
       </div>
 
