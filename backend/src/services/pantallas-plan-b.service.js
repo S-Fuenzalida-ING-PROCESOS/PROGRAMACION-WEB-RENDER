@@ -283,13 +283,15 @@ export async function datosEvaluaciones(dashboardId) {
  */
 export async function asegurarPruebaProgramable(periodo, codigo, seccion, tipoPrueba) {
   await pool.query(
+    // Tipos explícitos: cada parámetro se usa en varios lugares y PostgreSQL
+    // no puede deducir un tipo único sin ellos.
     `INSERT INTO pruebas_programables (codigo, seccion, tipo_prueba, titulo, especialidades_semestres, periodo, cantidad_evaluaciones)
-     SELECT $1, $2, $3,
-            (SELECT titulo FROM horas_programables WHERE periodo = $4 AND codigo = $1 AND seccion = $2 LIMIT 1),
-            COALESCE((SELECT especialidades_semestres FROM horas_programables WHERE periodo = $4 AND codigo = $1 AND seccion = $2 LIMIT 1), '[]'::json),
-            $4, NULL
-     WHERE EXISTS (SELECT 1 FROM horas_programables WHERE periodo = $4 AND codigo = $1 AND seccion = $2)
-        OR EXISTS (SELECT 1 FROM pruebas_programables WHERE periodo = $4 AND codigo = $1 AND seccion = $2)
+     SELECT $1::varchar, $2::varchar, $3::varchar,
+            (SELECT titulo FROM horas_programables WHERE periodo = $4::varchar AND codigo = $1::varchar AND seccion = $2::varchar LIMIT 1),
+            COALESCE((SELECT especialidades_semestres FROM horas_programables WHERE periodo = $4::varchar AND codigo = $1::varchar AND seccion = $2::varchar LIMIT 1), '[]'::json),
+            $4::varchar, NULL
+     WHERE EXISTS (SELECT 1 FROM horas_programables WHERE periodo = $4::varchar AND codigo = $1::varchar AND seccion = $2::varchar)
+        OR EXISTS (SELECT 1 FROM pruebas_programables WHERE periodo = $4::varchar AND codigo = $1::varchar AND seccion = $2::varchar)
      ON CONFLICT (periodo, codigo, seccion, tipo_prueba) DO NOTHING`,
     [codigo, seccion, tipoPrueba, periodo]
   );

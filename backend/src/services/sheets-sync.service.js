@@ -361,30 +361,50 @@ function mapearPruebasARegistros(rawPruebas, indicePruebas) {
 	return { registros, advertencias };
 }
 
-async function insertarHorasRegistros(dashboardId, registrosHoras) {
-	let insertadas = 0;
-	for (const reg of registrosHoras) {
-		await pool.query(
-			`INSERT INTO horas_registradas (hora_programable_id, dashboard_id, dia_semana, hora_inicio, hora_fin, horario, periodo)
-			 VALUES ($1, $2, $3, $4, $5, $6, (SELECT periodo FROM dashboards WHERE id = $2))`,
-			[reg.horaProgramableId, dashboardId, reg.diaSemana, reg.horaInicio, reg.horaFin, reg.horario]
-		);
-		insertadas += 1;
+/**
+ * Reemplaza horas y evaluaciones del dashboard en una sola transacción, con
+ * inserciones por lotes.
+ */
+export async function reemplazarRegistrosDashboard(dashboardId, registrosHoras, registrosPruebas) {
+	const LOTE = 400;
+	const client = await pool.connect();
+	try {
+		await client.query("BEGIN");
+		await client.query(`DELETE FROM pruebas_registradas WHERE dashboard_id = $1`, [dashboardId]);
+		await client.query(`DELETE FROM horas_registradas WHERE dashboard_id = $1`, [dashboardId]);
+		for (let i = 0; i < registrosHoras.length; i += LOTE) {
+			const valores = [dashboardId];
+			const tuplas = registrosHoras.slice(i, i + LOTE).map((r) => {
+				valores.push(r.horaProgramableId, r.diaSemana, r.horaInicio, r.horaFin, r.horario);
+				const n = valores.length;
+				return `($${n - 4}, $1, $${n - 3}, $${n - 2}, $${n - 1}, $${n}, (SELECT periodo FROM dashboards WHERE id = $1))`;
+			});
+			await client.query(
+				`INSERT INTO horas_registradas (hora_programable_id, dashboard_id, dia_semana, hora_inicio, hora_fin, horario, periodo)
+				 VALUES ${tuplas.join(", ")}`,
+				valores
+			);
+		}
+		for (let i = 0; i < registrosPruebas.length; i += LOTE) {
+			const valores = [dashboardId];
+			const tuplas = registrosPruebas.slice(i, i + LOTE).map((r) => {
+				valores.push(r.pruebaProgramableId, r.fecha, r.horaInicio || null, r.horaFin || null);
+				const n = valores.length;
+				return `($${n - 3}, $1, $${n - 2}, $${n - 1}, $${n}, (SELECT periodo FROM dashboards WHERE id = $1))`;
+			});
+			await client.query(
+				`INSERT INTO pruebas_registradas (prueba_programable_id, dashboard_id, fecha, hora_inicio, hora_fin, periodo)
+				 VALUES ${tuplas.join(", ")}`,
+				valores
+			);
+		}
+		await client.query("COMMIT");
+	} catch (err) {
+		await client.query("ROLLBACK").catch(() => {});
+		throw err;
+	} finally {
+		client.release();
 	}
-	return insertadas;
-}
-
-async function insertarPruebasRegistros(dashboardId, registrosPruebas) {
-	let insertadas = 0;
-	for (const reg of registrosPruebas) {
-		await pool.query(
-			`INSERT INTO pruebas_registradas (prueba_programable_id, dashboard_id, fecha, hora_inicio, hora_fin, periodo)
-			 VALUES ($1, $2, $3, $4, $5, (SELECT periodo FROM dashboards WHERE id = $2))`,
-			[reg.pruebaProgramableId, dashboardId, reg.fecha, reg.horaInicio, reg.horaFin]
-		);
-		insertadas += 1;
-	}
-	return insertadas;
 }
 
 async function obtenerMaestrosDesdeAppScript(periodo) {
@@ -421,20 +441,10 @@ async function restaurarDashboard(id, periodo, rawHoras, rawPruebas) {
 	const indiceHoras = construirIndiceHorasProgramables(horasProgramablesResult.rows);
 	const { registros: registrosHoras, advertencias: advertenciasHoras } = mapearHorasARegistros(rawHoras, indiceHoras);
 
-	// 2) Limpiar datos del dashboard y restaurar horas
-	await pool.query(`DELETE FROM pruebas_registradas WHERE dashboard_id = $1`, [id]);
-	await pool.query(`DELETE FROM horas_registradas WHERE dashboard_id = $1`, [id]);
-
-	const horasRestauradas = await insertarHorasRegistros(id, registrosHoras);
-
-	// 3) Recalcular conflictos de horas
-	const conflictosHoras = await reevaluarConflictosDashboard(id);
-
-	// 4) El MAESTRO es la fuente de verdad: toda evaluación que tenga se guarda.
+	// 2) El MAESTRO es la fuente de verdad: toda evaluación que tenga se guarda.
 	//    Si al curso le falta la prueba programable de ese tipo, se crea (antes
-	//    se perdían en silencio, p. ej. la CLAS de un curso sin evaluaciones
-	//    configuradas). Ya no se regenera el calendario de pruebas aquí, porque
-	//    borraba evaluaciones que el MAESTRO sí tiene.
+	//    se perdían en silencio). Ya no se regenera el calendario de pruebas
+	//    aquí, porque borraba evaluaciones que el MAESTRO sí tiene.
 	const faltantes = new Map();
 	for (const e of rawPruebas) {
 		if (!e.codigo || !e.seccion) continue;
@@ -444,8 +454,6 @@ async function restaurarDashboard(id, periodo, rawHoras, rawPruebas) {
 	for (const f of faltantes.values()) {
 		await asegurarPruebaProgramable(periodo, f.codigo, f.seccion, f.tipo);
 	}
-	const resultadoCalendario = null;
-
 	const pruebasProgramablesResult = await pool.query(
 		`SELECT id, codigo, seccion, tipo_prueba
 		 FROM pruebas_programables
@@ -458,8 +466,15 @@ async function restaurarDashboard(id, periodo, rawHoras, rawPruebas) {
 		indicePruebas
 	);
 
-	// 5) Restaurar pruebas y recalcular conflictos de pruebas
-	const pruebasRestauradas = await insertarPruebasRegistros(id, registrosPruebas);
+	// 3) Todo preparado: se reemplaza el contenido del dashboard en UNA
+	//    transacción (si algo falla, el dashboard queda como estaba)
+	await reemplazarRegistrosDashboard(id, registrosHoras, registrosPruebas);
+	const horasRestauradas = registrosHoras.length;
+	const pruebasRestauradas = registrosPruebas.length;
+	const resultadoCalendario = null;
+
+	// 4) Recalcular conflictos
+	const conflictosHoras = await reevaluarConflictosDashboard(id);
 	const conflictosPruebas = await reevaluarConflictosPruebasDashboard(id);
 
 	const horarios = await obtenerHorariosProgramables(periodo);
