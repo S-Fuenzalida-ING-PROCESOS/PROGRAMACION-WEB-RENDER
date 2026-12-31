@@ -11,16 +11,16 @@ import { API_URL } from '../services/api';
  *   - onGuardado()        → la pantalla guardó un movimiento en el dashboard.
  *   - onMaestro()         → la pantalla envió cambios al MAESTRO.
  */
-export function PantallaPlanB({ html, titulo, dashboardId, usuario, recargarKey = 0, onGuardado, onMaestro, visible = true }) {
+export function PantallaPlanB({ html, titulo, dashboardId, usuario, soloLectura = false, recargarKey = 0, onGuardado, onMaestro, visible = true }) {
   const ref = useRef(null);
   const primera = useRef(true);
 
   const srcDoc = useMemo(() => {
-    const config = { api_url: API_URL, dashboardId: Number(dashboardId), usuario: usuario || '' };
+    const config = { api_url: API_URL, dashboardId: Number(dashboardId), usuario: usuario || '', soloLectura: !!soloLectura };
     // JSON seguro dentro de <script>
     const json = JSON.stringify(config).replace(/</g, '\\u003c');
     return html.replace('"__RENDER_CONFIG__"', json);
-  }, [html, dashboardId, usuario]);
+  }, [html, dashboardId, usuario, soloLectura]);
 
   useEffect(() => {
     const alRecibir = (e) => {

@@ -49,6 +49,9 @@ Qué cambia respecto del plan B:
 - **✎ sin enviar:** se compara con lo que hay en el MAESTRO según el estado de sincronización del dashboard.
 - **ACTUALIZAR MAESTRO** de cada pantalla usa el de Render (solo horario o solo evaluaciones; incluye respaldo SQL y LOG CAMBIOS). El botón de arriba de la página envía ambos.
 - **Avisos aceptados:** se guardan en la hoja AVISOS ACEPTADOS del MAESTRO del período, igual que el plan B.
+- **MAESTRO modificado por fuera** (a mano o desde el plan B): al abrir, la pantalla avisa qué celdas cambiaron desde la última "Cargar Datos" y, mientras el dashboard no refleje todo el MAESTRO, **no borra aceptaciones de avisos** (podrían ser válidas para el MAESTRO actual). ACTUALIZAR MAESTRO avisa de las celdas que choquen.
+- **Período cerrado:** la pantalla queda de solo lectura (no permite mover ni marcar feriados ni aceptar avisos).
+- **Verificación:** con los mismos datos, el plan B original y las pantallas de Render dan lo mismo en todas las pestañas, el Resumen por curso, los avisos (claves y huellas) y el análisis de cada bloque y evaluación.
 - **Feriados:** por período, en la tabla `feriados_periodo` (en el plan B están en las propiedades del script). Los que había en `dashboards.feriados` pasaron a su período (migración 006).
 
 ## Cargar Datos, ACTUALIZAR MAESTRO y Usar Respaldo

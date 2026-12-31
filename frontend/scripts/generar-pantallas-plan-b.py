@@ -100,6 +100,10 @@ window.RENDER = "__RENDER_CONFIG__";
       }
     });
   };
+  R.soloLectura = !!R.soloLectura;
+  R.textoExternos = (info) => info.externos + ' celda(s) cambiaron en el MAESTRO desde la última "Cargar Datos" de este dashboard'
+    + ' (alguien editó la planilla o usó el plan B): ' + (info.cursosExternos || []).slice(0, 8).join(', ') + (info.externos > 8 ? '…' : '') + '.'
+    + '\nEste dashboard no las muestra: usa "Cargar Datos" para traerlas. Si envías, ACTUALIZAR MAESTRO te avisará de las que choquen.';
   /** google.script.run → API de Render. */
   function corredor(ok, fallo) {
     return new Proxy({}, {
@@ -132,12 +136,15 @@ SERVIDOR_HORARIOS = r'''<script>
     const info = data.render || {};
     setTimeout(() => {
       if (info.copia) toast('No se pudo leer el MAESTRO (' + info.copia.error + ').\nSe muestran los datos de los cursos leídos el ' + info.copia.leido + '. El horario es el del dashboard.', 'err');
+      if (info.externos) toast(R.textoExternos(info), 'err');
       if ((info.advertencias || []).length) toast(info.advertencias.slice(0, 5).join('\n'), 'warn');
+      if (R.soloLectura) toast('Período cerrado: solo lectura. Los movimientos no se guardan.', 'err');
     }, 600);
+    R.maestroDistinto = !!info.maestroDistinto;
     return data;
   };
   R.servidor.phrActualizarMaestro = (payload, forzar) => R.actualizarMaestro('horas', forzar);
-  R.servidor.phrAceptarAvisos = async (lista) => (await R.api('POST', '/pantallas/' + R.dashboardId + '/avisos/aceptar', { lista, usuario: R.usuario })).data;
+  R.servidor.phrAceptarAvisos = async (lista) => R.soloLectura ? Promise.reject(new Error('Período cerrado: solo lectura.')) : (await R.api('POST', '/pantallas/' + R.dashboardId + '/avisos/aceptar', { lista, usuario: R.usuario })).data;
   R.servidor.phrQuitarAvisos = async (lista) => {
     const d = (await R.api('POST', '/pantallas/' + R.dashboardId + '/avisos/quitar', { lista })).data;
     return d && typeof d.borradas === 'number' ? d.borradas : d;
@@ -175,6 +182,9 @@ DESPUES_HORARIOS = r'''<script>
   }
   const renderOriginal = render;
   render = function () { const r = renderOriginal.apply(this, arguments); try { revisar(); } catch (e) { console.error('[Render] guardar:', e); } return r; };
+  // Período cerrado: no se permiten movimientos
+  const enviarOriginal = enviar;
+  enviar = function () { if (R.soloLectura) { toast('Período cerrado: solo lectura.', 'err'); return; } return enviarOriginal.apply(this, arguments); };
   window.addEventListener('message', (e) => { if (e.data && e.data.fuente === 'render' && e.data.tipo === 'recargar') R.cola.then(cargar); });
   window.addEventListener('beforeunload', (e) => { if (R.errores) { e.preventDefault(); e.returnValue = ''; } });
 })();
@@ -182,6 +192,12 @@ DESPUES_HORARIOS = r'''<script>
 '''
 
 PARCHES_HORARIOS = [
+    # Render: solo se limpian aceptaciones vencidas si el dashboard refleja todo el MAESTRO
+    # (si alguien cambió el MAESTRO por fuera, una aceptación válida podría parecer vencida)
+    ("    S.limpiezaPendiente = true;   // al cargar, se borran aceptaciones cuyas casillas cambiaron",
+     "    S.limpiezaPendiente = !(d.render && d.render.maestroDistinto);   // Render: solo si el dashboard refleja todo el MAESTRO"),
+    ("  S.limpiezaPendiente = true;   // ahora el MAESTRO tiene el horario nuevo: limpiar aceptaciones vencidas",
+     "  S.limpiezaPendiente = !(window.RENDER && window.RENDER.maestroDistinto);   // Render: solo si el dashboard refleja todo el MAESTRO"),
     # "original" = lo que hay en el MAESTRO (estado de sincronización del dashboard)
     ("    S.original = new Map(d.courses.map(c => [c.id, clonar(c.sched)]));",
      "    S.original = new Map(d.courses.map(c => [c.id, clonar((d.original && d.original[c.id]) || c.sched)]));"),
@@ -205,12 +221,14 @@ SERVIDOR_EVALUACIONES = r'''<script>
     const info = data.render || {};
     setTimeout(() => {
       if (info.copia) toast('No se pudo leer el MAESTRO (' + info.copia.error + ').\nSe muestran los datos de los cursos leídos el ' + info.copia.leido + '. Las evaluaciones son las del dashboard.', true);
+      if (info.externos) toast(R.textoExternos(info), true);
       if ((info.advertencias || []).length) toast(info.advertencias.slice(0, 5).join('\n'), true);
+      if (R.soloLectura) toast('Período cerrado: solo lectura. Los movimientos no se guardan.', true);
     }, 600);
     return data;
   };
   R.servidor.cevActualizarMaestro = (payload, forzar) => R.actualizarMaestro('pruebas', forzar);
-  R.servidor.cevGuardarFeriado = async (fecha, datos) => (await R.api('POST', '/pantallas/' + R.dashboardId + '/feriados', { fecha, datos, usuario: R.usuario })).data;
+  R.servidor.cevGuardarFeriado = async (fecha, datos) => R.soloLectura ? Promise.reject(new Error('Período cerrado: solo lectura.')) : (await R.api('POST', '/pantallas/' + R.dashboardId + '/feriados', { fecha, datos, usuario: R.usuario })).data;
 })();
 </script>
 '''
@@ -256,6 +274,9 @@ DESPUES_EVALUACIONES = r'''<script>
   }
   const renderOriginal = render;
   render = function () { const r = renderOriginal.apply(this, arguments); try { revisar(); } catch (e) { console.error('[Render] guardar:', e); } return r; };
+  // Período cerrado: no se permiten movimientos
+  const puedeEditarOriginal = puedeEditar;
+  puedeEditar = function () { if (R.soloLectura) { toast('Período cerrado: solo lectura.', true); return false; } return puedeEditarOriginal.apply(this, arguments); };
   window.addEventListener('message', (e) => { if (e.data && e.data.fuente === 'render' && e.data.tipo === 'recargar') R.cola.then(cargar); });
   window.addEventListener('beforeunload', (e) => { if (R.errores) { e.preventDefault(); e.returnValue = ''; } });
 })();

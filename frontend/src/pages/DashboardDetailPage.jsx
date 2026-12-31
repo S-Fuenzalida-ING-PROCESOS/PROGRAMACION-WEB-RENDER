@@ -300,6 +300,7 @@ export function DashboardDetailPage() {
             titulo="Programación de horarios"
             dashboardId={dashboardId}
             usuario={usuario}
+            soloLectura={dashboard?.periodo_estado === 'cerrado'}
             recargarKey={recargarKey}
             onGuardado={cargarPendientes}
             onMaestro={cargarPendientes}
@@ -312,6 +313,7 @@ export function DashboardDetailPage() {
             titulo="Calendario de evaluaciones"
             dashboardId={dashboardId}
             usuario={usuario}
+            soloLectura={dashboard?.periodo_estado === 'cerrado'}
             recargarKey={recargarKey}
             onGuardado={cargarPendientes}
             onMaestro={cargarPendientes}

@@ -2,7 +2,7 @@ import pool from '../db/pool.js';
 import { calcularHorariosDestino } from '../utils/horario-utils.js';
 import { DIAS } from '../constants/horarios.js';
 import {
-  BLOQUES_WEB, claveCurso, limpiarBloques, bloquesVacios, fechaISO, parsearToken,
+  BLOQUES_WEB, claveCurso, limpiarBloques, bloquesVacios, fechaISO, parsearToken, firmaBloques, firmaTokens,
 } from './maestro-sync.logic.js';
 import {
   web, periodoDashboard, celdasHorasDashboard, celdasPruebasDashboard, leerEstadoHoras, leerEstadoPruebas,
@@ -80,14 +80,19 @@ export async function datosHorarios(dashboardId) {
   ]);
   const sincronizado = estado.size > 0;
   const original = {};
+  // Celdas que cambiaron en el MAESTRO desde la última sincronización del
+  // dashboard (alguien editó la planilla o usó el plan B)
+  const externos = [];
   const courses = (datos.courses || []).map((c) => {
     const k = claveCurso(c.codigo, c.seccion);
     const sched = {};
     const orig = {};
     for (let d = 1; d <= 5; d++) {
       sched[d] = limpiarBloques(actual.celdas.get(`${k}|${d}`) || bloquesVacios());
+      const vivo = limpiarBloques(c.sched?.[d]);
       // Sin sincronizar, lo que hay en el MAESTRO es lo recién leído
-      orig[d] = sincronizado ? limpiarBloques(estado.get(`${k}|${d}`)?.maestro || bloquesVacios()) : limpiarBloques(c.sched?.[d]);
+      orig[d] = sincronizado ? limpiarBloques(estado.get(`${k}|${d}`)?.maestro || bloquesVacios()) : vivo;
+      if (sincronizado && !copia && firmaBloques(orig[d]) !== firmaBloques(vivo)) externos.push(`${c.codigo}-${c.seccion}`);
     }
     original[c.id] = orig;
     return { ...c, sched };
@@ -96,7 +101,13 @@ export async function datosHorarios(dashboardId) {
     ...datos,
     courses,
     original,
-    render: { dashboardId, periodo, copia, sincronizado, advertencias: actual.advertencias },
+    render: {
+      dashboardId, periodo, copia, sincronizado, advertencias: actual.advertencias,
+      externos: externos.length, cursosExternos: [...new Set(externos)].slice(0, 20),
+      // Si el dashboard no refleja todo el MAESTRO (o no se pudo leer), la
+      // pantalla no debe limpiar aceptaciones de avisos: podrían ser válidas.
+      maestroDistinto: !!copia || externos.length > 0,
+    },
   };
 }
 
@@ -220,21 +231,37 @@ export async function datosEvaluaciones(dashboardId) {
     });
   });
 
-  // Lo que hay en el MAESTRO por celda
-  const original = {};
+  // Lo que hay ahora en el MAESTRO por celda
+  const vivo = {};
+  (datos.evals || []).forEach((e) => {
+    if (e.type === 'OTRO') return;
+    const kk = `${e.courseId}|${e.date}`;
+    (vivo[kk] = vivo[kk] || []).push(e.token);
+  });
+  // Lo que había en el MAESTRO en la última sincronización del dashboard
+  let original = vivo;
+  const externos = [];
   if (sincronizado) {
+    original = {};
     estado.forEach((v, k) => {
       const i = k.lastIndexOf('|');
       const courseId = idPorCurso.get(k.slice(0, i));
       if (courseId && (v.maestro || []).length) original[`${courseId}|${k.slice(i + 1)}`] = v.maestro;
     });
-  } else {
-    (datos.evals || []).forEach((e) => {
-      if (e.type === 'OTRO') return;
-      const kk = `${e.courseId}|${e.date}`;
-      (original[kk] = original[kk] || []).push(e.token);
-    });
+    if (!copia) {
+      const cursoDe = new Map((datos.courses || []).map((c) => [String(c.id), `${c.codigo}-${c.seccion}`]));
+      new Set([...Object.keys(vivo), ...Object.keys(original)]).forEach((kk) => {
+        if (firmaTokens(vivo[kk]) !== firmaTokens(original[kk])) externos.push(cursoDe.get(kk.slice(0, kk.lastIndexOf('|'))) || kk);
+      });
+    }
   }
+
+  // Mismo orden que el plan B (fila del MAESTRO, fecha y orden dentro de la celda):
+  // así, cuando un día tiene varias evaluaciones, se muestran en el mismo orden.
+  const filaCurso = new Map((datos.courses || []).map((c, i) => [String(c.id), i]));
+  const posToken = (e) => { const l = vivo[`${e.courseId}|${e.date}`] || []; const i = l.indexOf(e.token); return i < 0 ? 999 : i; };
+  evals.sort((x, y) => (filaCurso.get(String(x.courseId)) ?? 1e9) - (filaCurso.get(String(y.courseId)) ?? 1e9)
+    || String(x.date).localeCompare(String(y.date)) || posToken(x) - posToken(y));
 
   return {
     ...datos,
@@ -244,6 +271,8 @@ export async function datosEvaluaciones(dashboardId) {
     render: {
       dashboardId, periodo, copia, sincronizado,
       advertencias: [...actual.advertencias, ...[...new Set(sinCurso)].map((x) => `${x}: tiene evaluaciones en el dashboard pero no está en el MAESTRO.`)],
+      externos: externos.length, cursosExternos: [...new Set(externos)].slice(0, 20),
+      maestroDistinto: !!copia || externos.length > 0,
     },
   };
 }
