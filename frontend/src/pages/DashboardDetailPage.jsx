@@ -92,72 +92,83 @@ export function DashboardDetailPage() {
 
   const esPeriodoActual = dashboard?.periodo_actual !== false;
 
+  // Resultado de Cargar Datos / Usar Respaldo: catálogos, grilla y resumen
+  const aplicarResultadoCarga = async (respuesta, titulo) => {
+    setHorariosProgramables(respuesta.horarios || []);
+    setPruebasProgramables(respuesta.pruebas || []);
+    setMostrarHorarios(true);
+
+    // Forzar recarga de horas registradas (con conflictos) en la grilla
+    setRefreshKey(prev => prev + 1);
+    await cargarPruebasRegistradas();
+    await cargarPendientes();
+
+    const resumen = respuesta.resumen || {};
+    const advertencias = Array.isArray(resumen.advertencias) ? resumen.advertencias : [];
+    if (advertencias.length > 0) {
+      console.warn(`Advertencias (${titulo}):`, advertencias);
+    }
+
+    let mensaje = titulo;
+    mensaje += `\nHoras en el dashboard: ${resumen.horasRestauradas ?? 0}`;
+    mensaje += `\nPruebas en el dashboard: ${resumen.pruebasRestauradas ?? 0}`;
+    mensaje += `\nConflictos horas: ${resumen.conflictosHoras ?? 0}`;
+    mensaje += `\nConflictos pruebas: ${resumen.conflictosPruebas ?? 0}`;
+    if (resumen.respaldo?.inicializado) {
+      mensaje += `\nRespaldo SQL del período creado (${resumen.respaldo.celdasHoras} celdas de horario, ${resumen.respaldo.celdasPruebas} de evaluaciones).`;
+    }
+    if (advertencias.length > 0) {
+      mensaje += `\nAdvertencias: ${advertencias.length} (revisa la consola)`;
+    }
+    alert(mensaje);
+  };
+
+  // CARGAR DATOS: el MAESTRO es la fuente de verdad. El dashboard queda con
+  // los horarios y evaluaciones que tiene el MAESTRO en este momento.
   const handleCargarDatos = async () => {
+    const sinEnviar = (pendientes?.horas || 0) + (pendientes?.pruebas || 0);
+    const aviso = sinEnviar > 0
+      ? `Hay ${sinEnviar} celda(s) con cambios sin enviar al MAESTRO.\n\nCargar Datos reemplaza el horario y las evaluaciones del dashboard por lo que tiene el MAESTRO, y esos cambios se perderán.\n\n¿Continuar?`
+      : 'Cargar Datos reemplaza el horario y las evaluaciones del dashboard por lo que tiene el MAESTRO.\n\n¿Continuar?';
+    if (!window.confirm(aviso)) return;
+
     try {
       setCargandoDatos(true);
       setError('');
-      
-      // Cargar maestros y procesar en el backend (solo para el período del dashboard)
-      await sheetsService.loadMaestros(dashboardId);
-      
-      // Obtener los horarios programables creados
-      const respuesta = await sheetsService.getHorariosProgramables(dashboard?.periodo);
-      setHorariosProgramables(respuesta.horarios);
-      setMostrarHorarios(true);
-      
-      // Obtener las pruebas programables creadas
-      const respuestaPruebas = await pruebasProgramablesService.obtenerPruebasProgramables(dashboard?.periodo);
-      setPruebasProgramables(respuestaPruebas.pruebas || []);
-      
-      // Incrementar refreshKey para que TimeTable recargue horas registradas con conflictos actualizados
-      setRefreshKey(prev => prev + 1);
-
-      // Recargar pruebas registradas con conflictos actualizados
-      await cargarPruebasRegistradas();
-
-      console.log('Horarios cargados:', respuesta.horarios);
-      console.log('Pruebas cargadas:', respuestaPruebas.pruebas);
+      const respuesta = await sheetsService.loadMaestros(dashboardId, user?.nombre || user?.mail || '');
+      await aplicarResultadoCarga(respuesta, 'Datos cargados desde el MAESTRO');
     } catch (err) {
       setError(err.message);
       console.error('Error cargando datos:', err);
+      alert(`Error: ${err.message}`);
     } finally {
       setCargandoDatos(false);
     }
   };
 
+  // USAR RESPALDO: trae el respaldo guardado en la base SQL (lo último que la
+  // web dejó escrito en el MAESTRO). No lee el MAESTRO.
   const handleUsarRespaldo = async () => {
     try {
+      const info = await sheetsService.infoRespaldo(dashboardId);
+      if (info.vacio) {
+        alert(`No hay respaldo guardado para el período ${dashboard?.periodo}.\n\nEl respaldo se crea con la primera "Cargar Datos" del período y se actualiza con cada ACTUALIZAR MAESTRO.`);
+        return;
+      }
+      const cuando = info.ultimaActualizacion
+        ? `\nÚltima actualización: ${info.ultimaActualizacion}${info.ultimoUsuario ? ` (${info.ultimoUsuario})` : ''}`
+        : '';
+      const ok = window.confirm(
+        `Usar Respaldo reemplaza el horario y las evaluaciones del dashboard por el respaldo guardado en la base de datos (no lee el MAESTRO).\n\n`
+        + `Respaldo del período ${info.periodo}: ${info.celdasHoras} celdas de horario y ${info.celdasPruebas} de evaluaciones.${cuando}\n\n`
+        + 'Si el respaldo difiere del MAESTRO, esas celdas quedarán como cambios sin enviar y podrás reponerlas con ACTUALIZAR MAESTRO.\n\n¿Continuar?'
+      );
+      if (!ok) return;
+
       setCargandoDatos(true);
       setError('');
-
       const respuesta = await sheetsService.usarRespaldo(dashboardId);
-
-      setHorariosProgramables(respuesta.horarios || []);
-      setPruebasProgramables(respuesta.pruebas || []);
-      setMostrarHorarios(true);
-
-      // Forzar recarga de horas registradas en la grilla
-      setRefreshKey(prev => prev + 1);
-      await cargarPruebasRegistradas();
-      await cargarPendientes();
-
-      const resumen = respuesta.resumen || {};
-      const advertencias = Array.isArray(resumen.advertencias) ? resumen.advertencias : [];
-
-      if (advertencias.length > 0) {
-        console.warn('Advertencias al usar respaldo:', advertencias);
-      }
-
-      let mensaje = 'Respaldo aplicado correctamente';
-      mensaje += `\nHoras restauradas: ${resumen.horasRestauradas ?? 0}`;
-      mensaje += `\nPruebas restauradas: ${resumen.pruebasRestauradas ?? 0}`;
-      mensaje += `\nConflictos horas: ${resumen.conflictosHoras ?? 0}`;
-      mensaje += `\nConflictos pruebas: ${resumen.conflictosPruebas ?? 0}`;
-      if (advertencias.length > 0) {
-        mensaje += `\nAdvertencias: ${advertencias.length} (revisa la consola)`;
-      }
-
-      alert(mensaje);
+      await aplicarResultadoCarga(respuesta, 'Respaldo aplicado desde la base de datos');
     } catch (err) {
       setError(err.message);
       console.error('Error usando respaldo:', err);
@@ -223,7 +234,7 @@ export function DashboardDetailPage() {
         const parte = data.parte === 'pruebas' ? 'evaluaciones' : 'horario';
         let pregunta;
         if (data.sinSincronizar) {
-          pregunta = `Este dashboard nunca se sincronizó con el MAESTRO ("Usar Respaldo").\n\n`
+          pregunta = `Este dashboard nunca se sincronizó con el MAESTRO ("Cargar Datos").\n\n`
             + `Se escribirán en el MAESTRO ${data.celdas} celda(s) de ${parte} con lo que tiene el dashboard, `
             + `reemplazando lo que haya en ellas.\n\n¿Continuar?`;
         } else {
@@ -367,15 +378,17 @@ export function DashboardDetailPage() {
           className="load-data-btn" 
           onClick={handleCargarDatos}
           disabled={cargandoDatos || !esPeriodoActual}
-          title={!esPeriodoActual ? dashboard?.periodo_motivo : undefined}
+          title={!esPeriodoActual ? dashboard?.periodo_motivo : 'Carga cursos, horarios y evaluaciones desde el MAESTRO'}
         >
           {cargandoDatos ? 'Cargando datos...' : 'Cargar Datos'}
         </button>
         <button 
           className="use-backup-btn" 
           onClick={handleUsarRespaldo}
-          disabled={cargandoDatos || !esPeriodoActual}
-          title={!esPeriodoActual ? dashboard?.periodo_motivo : undefined}
+          disabled={cargandoDatos || dashboard?.periodo_estado === 'cerrado'}
+          title={dashboard?.periodo_estado === 'cerrado'
+            ? dashboard?.periodo_motivo
+            : 'Trae el respaldo guardado en la base de datos (lo último enviado al MAESTRO). No lee el MAESTRO.'}
         >
           {cargandoDatos ? 'Procesando...' : 'Usar Respaldo'}
         </button>
@@ -403,7 +416,7 @@ export function DashboardDetailPage() {
         {pendientes && (
           <span
             className={`maestro-pendientes ${totalPendientes ? 'hay' : ''}`}
-            title={pendientes.sincronizado ? '' : 'Este dashboard aún no se sincroniza con el MAESTRO: usa "Usar Respaldo" para partir desde el horario actual del MAESTRO.'}
+            title={pendientes.sincronizado ? '' : 'Este dashboard aún no se sincroniza con el MAESTRO: usa "Cargar Datos" para partir desde el horario actual del MAESTRO.'}
           >
             {totalPendientes
               ? `✎ ${totalPendientes} celda(s) sin enviar (${pendientes.horas || 0} de horario, ${pendientes.pruebas || 0} de evaluaciones)`

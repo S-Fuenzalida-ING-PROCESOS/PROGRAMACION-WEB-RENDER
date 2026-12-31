@@ -6,7 +6,7 @@
  *  - Las celdas del MAESTRO se comparan por (curso, día) en horarios y por
  *    (curso, fecha) en evaluaciones.
  *  - "base"   = lo que tenía el dashboard la última vez que quedó igual al MAESTRO
- *               (al usar el respaldo o después de ACTUALIZAR MAESTRO).
+ *               (al usar Cargar Datos o después de ACTUALIZAR MAESTRO).
  *  - "maestro"= lo que tenía el MAESTRO en ese momento.
  *  - Se envían solo las celdas cuyo contenido actual difiere de "base", con
  *    "maestro" como original; Apps Script avisa si alguien editó esas celdas
@@ -238,4 +238,36 @@ export function calcularCambiosPruebas({ actual, estado, filas }) {
     });
   });
   return cambios;
+}
+
+/* ------------------------------------------------------------------ *
+ * TEXTO DE CELDA (respaldo SQL)
+ * ------------------------------------------------------------------ */
+
+const ETIQUETA_TIPO_CELDA = { CLAS: 'CLAS', AYUD: 'AYUD', LABT: 'LAB/TALLER' };
+
+/**
+ * Bloques de una celda de horario → texto como en el MAESTRO, con los
+ * bloques consecutivos juntos y en orden de hora:
+ * { CLAS: [2, 3], AYUD: [6] } → "CLAS 10:30-12:20, AYUD 14:30-15:20"
+ */
+export function textoCeldaHoras(bloques) {
+  const b = limpiarBloques(bloques);
+  const partes = [];
+  Object.keys(ETIQUETA_TIPO_CELDA).forEach((t) => {
+    let ini = null;
+    let prev = null;
+    b[t].concat([null]).forEach((i) => {
+      if (i !== null && prev !== null && i === prev + 1) { prev = i; return; }
+      if (ini !== null) partes.push({ ini, txt: `${ETIQUETA_TIPO_CELDA[t]} ${BLOQUES_WEB[ini].inicio}-${BLOQUES_WEB[prev].fin}` });
+      ini = i;
+      prev = i;
+    });
+  });
+  return partes.sort((x, y) => x.ini - y.ini).map((p) => p.txt).join(', ');
+}
+
+/** Tokens de una celda de evaluaciones → texto ("CLAS 10:30-12:20, EXAM"). */
+export function textoCeldaPruebas(tokens) {
+  return (tokens || []).map((t) => String(t).trim()).filter(Boolean).join(', ');
 }

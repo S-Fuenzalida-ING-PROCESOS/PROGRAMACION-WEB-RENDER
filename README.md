@@ -28,9 +28,23 @@ Por cada dashboard y cada celda del MAESTRO se guarda (tablas `maestro_estado_ho
 - **maestro:** lo que tenía el MAESTRO la última vez que quedaron iguales;
 - **base:** lo que tenía el dashboard en ese momento.
 
-**Usar Respaldo** deja el dashboard sincronizado. **ACTUALIZAR MAESTRO** envía las celdas cuyo contenido actual difiere de *base* y usa *maestro* para detectar ediciones ajenas. Si un dashboard nunca se sincronizó, el botón avisa cuántas celdas va a escribir y pide confirmación.
+**Cargar Datos** deja el dashboard igual al MAESTRO y sincronizado. **ACTUALIZAR MAESTRO** envía las celdas cuyo contenido actual difiere de *base* y usa *maestro* para detectar ediciones ajenas. Si un dashboard nunca se sincronizó, el botón avisa cuántas celdas va a escribir y pide confirmación.
 
 Los bloques que se repiten en varias vistas del dashboard (plan común, 5to-6to, …) cuentan una sola vez. Un bloque que no existe en el MAESTRO (19:30-20:20) no se envía, y se informa como advertencia.
+
+## Cargar Datos, ACTUALIZAR MAESTRO y Usar Respaldo
+
+El **MAESTRO es la fuente de verdad**; la base SQL guarda un respaldo de él por período.
+
+| Botón | Qué hace |
+|---|---|
+| **Cargar Datos** | Lee el MAESTRO del período: actualiza los cursos, completa semestres por plan y LC, y deja el dashboard con los horarios y evaluaciones del MAESTRO (reemplaza lo que tenía; avisa si hay cambios sin enviar). Si el período aún no tiene respaldo SQL, lo crea con el contenido del MAESTRO. |
+| **⬆ ACTUALIZAR MAESTRO** | Envía al MAESTRO las celdas cambiadas y, en paralelo, las guarda en el respaldo SQL del período (con usuario e id del envío de LOG CAMBIOS). |
+| **Usar Respaldo** | Reconstruye el dashboard desde el respaldo SQL, **sin leer el MAESTRO** (sirve si el MAESTRO se dañó o Apps Script no responde). Si el respaldo difiere del MAESTRO, esas celdas quedan como cambios sin enviar y ACTUALIZAR MAESTRO puede reponerlas. |
+
+- Tablas (migración `005_respaldo_maestro.sql`): `respaldo_maestro_horas` (curso, día), `respaldo_maestro_pruebas` (curso, fecha), con el contenido y el texto de la celda como en el MAESTRO, y `respaldo_maestro_historial` con cada cambio (antes → después, origen, usuario, envío).
+- Después de crearse, el respaldo **solo cambia con ACTUALIZAR MAESTRO**: un MAESTRO dañado no lo pisa aunque se use Cargar Datos. Las ediciones hechas directamente en la planilla no llegan al respaldo.
+- `GET /api/sheets/respaldo/:dashboardId` informa celdas guardadas y última actualización (se muestra antes de usar el respaldo).
 
 ## Períodos
 
@@ -39,14 +53,14 @@ Los bloques que se repiten en varias vistas del dashboard (plan común, 5to-6to,
 - `usuarios`, `profesores` y `salas` son comunes a todos los períodos (una persona o una sala es la misma cada semestre). Lo que cambia por período (profesor asignado, disponibilidad, sala del curso) está en los cursos del período.
 - **Un dashboard por período**: al crear un dashboard se elige el período (por defecto, `PERIODO_ACTUAL`). La página de dashboards los filtra por período.
 - **MAESTRO por período**: `APPSCRIPT_URL` es el del período actual; los demás se configuran en `MAESTROS_POR_PERIODO` (`202720=https://script.google.com/…/exec;…`). Las URL solo se configuran en Render, nunca desde la web, porque a esa URL se envía `APPSCRIPT_KEY`.
-- **Editable** = período abierto **y** con MAESTRO configurado. Cargar Datos, Usar Respaldo, ACTUALIZAR MAESTRO y aceptar avisos usan el MAESTRO del período del dashboard. Un período **cerrado** queda de solo lectura (el backend rechaza mover o borrar horas y pruebas).
+- **Editable** = período abierto **y** con MAESTRO configurado. Cargar Datos, ACTUALIZAR MAESTRO y aceptar avisos usan el MAESTRO del período del dashboard. Usar Respaldo no usa el MAESTRO: basta que el período esté abierto. Un período **cerrado** queda de solo lectura (el backend rechaza mover o borrar horas y pruebas).
 - Los datos de antes de la migración 002 siguen en el período `anterior`, cerrado.
 
 ## Despliegue
 
 1. **Apps Script (MAESTRO-DRIVE):** copia `api.gs`, `api_web.gs`, `api_web_horarios.gs` y `api_web_evaluaciones.gs` al proyecto que publica la API que usa Render. Después publica una **Nueva versión**: Implementar → Gestionar implementaciones → editar. Las acciones existentes (`maestro.listar`, `sheet.escribir`, `pruebas.fechas`) no cambian.
 2. **Render:** apunta el servicio a este repositorio, o copia los cambios al repositorio original. Las variables de entorno son las mismas (`APPSCRIPT_URL`, `APPSCRIPT_KEY`, `PERIODO_ACTUAL`, base de datos…), más `MAESTROS_POR_PERIODO` si hay más de un período con MAESTRO. Las migraciones `003_maestro_web.sql` y `004_multi_periodo.sql` se aplican solas al iniciar. Si algún registro antiguo mezcla períodos, la 004 no falla: lo deja en el log como advertencia.
-3. En cada dashboard del período actual, usa **Usar Respaldo** una vez para dejarlo sincronizado con el MAESTRO.
+3. En cada dashboard, usa **Cargar Datos** para traer los horarios y evaluaciones del MAESTRO. La primera carga del período crea también el respaldo SQL.
 4. En la planilla del MAESTRO deben existir las hojas de catálogo (CATALOGO PE2027, CATALOGO PE2026, CATALOGO OLD). Si falta alguna, para ese plan se usan los semestres de la hoja MAESTRO y se avisa al cargar.
 
 Si la API `web.*` todavía no está publicada, Render sigue funcionando como antes. Los topes se revisan sin plan, y ACTUALIZAR MAESTRO mostrará el error de Apps Script.

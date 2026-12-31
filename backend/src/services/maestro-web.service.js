@@ -6,6 +6,7 @@ import {
   estadoPruebasDesdeDatos, celdasPruebasDesdeRegistros, calcularCambiosPruebas,
 } from './maestro-sync.logic.js';
 import { revisar, avisosPorAceptar, aceptacionesDeCurso } from './maestro-revision.logic.js';
+import { guardarRespaldoHoras, guardarRespaldoPruebas } from './respaldo-maestro.service.js';
 
 /*
  * Conexión con el MAESTRO usando las acciones web.* de Apps Script
@@ -213,15 +214,27 @@ export async function actualizarMaestroHoras(dashboardId, { forzar = false, usua
   if (!cambios.length) return { ok: true, sinCambios: true, advertencias: actual.advertencias };
   if (sinSincronizar && !forzar) return { ok: false, sinSincronizar: true, celdas: cambios.length, advertencias: actual.advertencias };
 
-  const r = await web.actualizarHorarios(await periodoDashboard(dashboardId), cambios, forzar, usuario);
+  const periodo = await periodoDashboard(dashboardId);
+  const r = await web.actualizarHorarios(periodo, cambios, forzar, usuario);
   if (r.conflictos && r.conflictos.length) return { ok: false, conflictos: r.conflictos, advertencias: actual.advertencias };
 
   // Quedan sincronizadas: maestro = lo que quedó escrito, base = lo que tiene el dashboard
-  await guardarEstadoHoras(dashboardId, cambios.map((c, i) => ({
+  const escritas = cambios.map((c, i) => ({
     codigo: c.codigo, seccion: c.seccion, dia: c.dia,
     maestro: limpiarBloques(r.cells?.[i]?.bloques || c.bloques), base: c.bloques,
-  })));
-  return { ok: true, celdas: cambios.length, replicadas: r.replicadas || 0, log: r.log || null, logError: r.logError || '', advertencias: actual.advertencias };
+  }));
+  await guardarEstadoHoras(dashboardId, escritas);
+
+  // En paralelo, el respaldo SQL del período guarda lo que quedó en el MAESTRO
+  let respaldo = null;
+  try {
+    respaldo = await guardarRespaldoHoras(periodo, escritas.map((e) => ({ codigo: e.codigo, seccion: e.seccion, dia: e.dia, bloques: e.maestro })),
+      { origen: 'envio', usuario, envio: r.log?.envio || '' });
+  } catch (e) {
+    respaldo = { error: e.message };
+    console.error('[respaldo] No se pudo guardar el respaldo de horarios:', e);
+  }
+  return { ok: true, celdas: cambios.length, replicadas: r.replicadas || 0, log: r.log || null, logError: r.logError || '', respaldo, advertencias: actual.advertencias };
 }
 
 /** Igual que actualizarMaestroHoras, para las evaluaciones (pruebas). */
@@ -232,18 +245,30 @@ export async function actualizarMaestroPruebas(dashboardId, { forzar = false, us
   if (!cambios.length) return { ok: true, sinCambios: true, advertencias: actual.advertencias };
   if (sinSincronizar && !forzar) return { ok: false, sinSincronizar: true, celdas: cambios.length, advertencias: actual.advertencias };
 
-  const r = await web.actualizarEvaluaciones(await periodoDashboard(dashboardId), cambios, forzar, usuario);
+  const periodo = await periodoDashboard(dashboardId);
+  const r = await web.actualizarEvaluaciones(periodo, cambios, forzar, usuario);
   if (r.conflictos && r.conflictos.length) return { ok: false, conflictos: r.conflictos, advertencias: actual.advertencias };
 
-  await guardarEstadoPruebas(dashboardId, cambios.map((c, i) => {
+  const escritas = cambios.map((c, i) => {
     const en = r.cells?.[i]?.entries;
     return {
       codigo: c.codigo, seccion: c.seccion, fecha: c.date,
       maestro: Array.isArray(en) ? en.filter((e) => e.type !== 'OTRO').map((e) => e.token) : c.tokens,
       base: c.tokens,
     };
-  }));
-  return { ok: true, celdas: cambios.length, replicadas: r.replicadas || 0, log: r.log || null, logError: r.logError || '', advertencias: actual.advertencias };
+  });
+  await guardarEstadoPruebas(dashboardId, escritas);
+
+  // En paralelo, el respaldo SQL del período guarda lo que quedó en el MAESTRO
+  let respaldo = null;
+  try {
+    respaldo = await guardarRespaldoPruebas(periodo, escritas.map((e) => ({ codigo: e.codigo, seccion: e.seccion, fecha: e.fecha, tokens: e.maestro })),
+      { origen: 'envio', usuario, envio: r.log?.envio || '' });
+  } catch (e) {
+    respaldo = { error: e.message };
+    console.error('[respaldo] No se pudo guardar el respaldo de evaluaciones:', e);
+  }
+  return { ok: true, celdas: cambios.length, replicadas: r.replicadas || 0, log: r.log || null, logError: r.logError || '', respaldo, advertencias: actual.advertencias };
 }
 
 /* ------------------------------------------------------------------ *

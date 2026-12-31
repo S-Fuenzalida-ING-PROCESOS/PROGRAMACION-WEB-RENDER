@@ -11,10 +11,11 @@ import {
 import { reevaluarConflictosDashboard } from "../services/conflict-detector.service.js";
 import { reevaluarConflictosPruebasDashboard } from "../services/conflict-detector-pruebas.service.js";
 import  pool  from "../db/pool.js";
-import { usarRespaldoDesdeHoja } from "../services/sheets-sync.service.js";
+import { cargarDashboardDesdeMaestro, usarRespaldoSQL } from "../services/sheets-sync.service.js";
+import { inicializarRespaldoSiVacio, infoRespaldo } from "../services/respaldo-maestro.service.js";
 import { obtenerPeriodoActual } from "../utils/periodo-utils.js";
-import { asegurarPeriodo, obtenerPeriodo, exigirDashboardEditable } from "../services/periodos.service.js";
-import { enriquecerConDatosWeb, registrarSincronizacion } from "../services/maestro-web.service.js";
+import { asegurarPeriodo, obtenerPeriodo, exigirPeriodoAbierto } from "../services/periodos.service.js";
+import { enriquecerConDatosWeb, registrarSincronizacion, web } from "../services/maestro-web.service.js";
 
 const router = express.Router();
 
@@ -49,6 +50,77 @@ router.get("/master.list", async (req, res) => {
     });
   }
 });
+/**
+ * CARGAR DATOS de un dashboard: cursos del período + horarios y evaluaciones
+ * del MAESTRO en el dashboard, topes por plan, dashboard marcado como igual al
+ * MAESTRO (para ACTUALIZAR MAESTRO) y, si el período aún no tiene respaldo
+ * SQL, se inicializa con el contenido del MAESTRO.
+ */
+async function cargarDatosDashboard(id, periodo, usuario = "") {
+  // Semestres por plan de estudio, LC y fila del MAESTRO (web.horarios.datos):
+  // se aplican antes de ubicar las horas en el dashboard.
+  const resultado = await cargarDashboardDesdeMaestro(id, { antesDeRestaurar: (p) => enriquecerConDatosWeb(p) });
+  const enriquecido = resultado.previo;
+
+  // Los cursos del período pudieron cambiar: re-evaluar topes de sus dashboards
+  const dashboardsResult = await pool.query(`SELECT id FROM dashboards WHERE periodo = $1`, [periodo]);
+  for (const dash of dashboardsResult.rows) {
+    await reevaluarConflictosDashboard(dash.id);
+    await reevaluarConflictosPruebasDashboard(dash.id);
+  }
+
+  const advertencias = [...new Set(resultado.advertencias)];
+  let sincronizacion = null;
+  let respaldo = null;
+  if (enriquecido.ok) {
+    let datosEvaluaciones = null;
+    try {
+      datosEvaluaciones = await web.datosEvaluaciones(periodo);
+      sincronizacion = await registrarSincronizacion(id, { datosHorarios: enriquecido.datos, datosEvaluaciones });
+    } catch (e) {
+      sincronizacion = { error: e.message };
+      advertencias.push(`No se pudo registrar la sincronización con el MAESTRO: ${e.message}`);
+    }
+    try {
+      respaldo = await inicializarRespaldoSiVacio(periodo, {
+        datosHorarios: enriquecido.datos, datosEvaluaciones, usuario: `Render: ${String(usuario || "").slice(0, 120)}`,
+      });
+    } catch (e) {
+      respaldo = { error: e.message };
+      advertencias.push(`No se pudo inicializar el respaldo SQL: ${e.message}`);
+    }
+    advertencias.push(...enriquecido.avisosPlanes);
+  } else {
+    advertencias.push(`No se pudieron leer los semestres por plan de estudio (${enriquecido.error}); los topes se revisan sin plan y no se podrá usar ACTUALIZAR MAESTRO hasta publicar la API web.* de Apps Script.`);
+  }
+
+  let mensaje = `Dashboard cargado desde el MAESTRO del período "${periodo}"`;
+  if (resultado.desactivados.length > 0) {
+    mensaje += `. ${resultado.desactivados.length} curso(s)/prueba(s) ya no vienen en el maestro y se conservaron ocultos: ${resultado.desactivados.join(", ")}`;
+  }
+
+  return {
+    ok: true,
+    mensaje,
+    resumen: {
+      origen: "MAESTRO",
+      maestrosProcesados: resultado.maestrosProcesados,
+      horariosProgramablesProcesados: resultado.horariosProgramablesProcesados,
+      horasRestauradas: resultado.horasRestauradas,
+      pruebasRestauradas: resultado.pruebasRestauradas,
+      pruebasCalendarioCreadas: resultado.pruebasCalendarioCreadas,
+      pruebasCalendarioEliminadas: resultado.pruebasCalendarioEliminadas,
+      conflictosHoras: resultado.conflictosHoras,
+      conflictosPruebas: resultado.conflictosPruebas,
+      advertencias,
+      sincronizacion,
+      respaldo,
+    },
+    horarios: resultado.horarios,
+    pruebas: resultado.pruebas,
+  };
+}
+
 
 /**
  * POST /api/sheets/load-maestros
@@ -83,6 +155,13 @@ router.post("/load-maestros", async (req, res) => {
       });
     }
 
+    // Con dashboard: el MAESTRO es la fuente de verdad. Se cargan los cursos
+    // del período y el dashboard queda con los horarios y evaluaciones del MAESTRO.
+    if (dashboardId) {
+      return res.json(await cargarDatosDashboard(Number(dashboardId), periodo, req.body?.usuario));
+    }
+
+    // Sin dashboard (uso antiguo): solo se actualizan los cursos del período.
     // Obtener datos de maestro.listar
     console.log(`Llamando a maestro.listar en AppScript (período "${periodo}")...`);
     const resultString = await callAppScript("maestro.listar", {}, { periodo });
@@ -156,58 +235,56 @@ router.post("/load-maestros", async (req, res) => {
  * POST /api/sheets/usar-respaldo/:dashboardId
  * Carga maestros como el flujo actual + restaura horas/pruebas registradas desde MAESTRO
  */
+/**
+ * USAR RESPALDO: reconstruye el dashboard desde el respaldo SQL del período
+ * (lo último que la web dejó escrito en el MAESTRO). NO lee el MAESTRO: sirve
+ * aunque el MAESTRO esté dañado o Apps Script no responda. No cambia el estado
+ * de sincronización: si el respaldo difiere del MAESTRO, esas celdas aparecen
+ * como cambios sin enviar y ACTUALIZAR MAESTRO puede reponerlas.
+ */
 router.post("/usar-respaldo/:dashboardId", async (req, res) => {
   try {
-    const { dashboardId } = req.params;
+    const id = parseInt(req.params.dashboardId, 10);
+    if (!(await exigirPeriodoAbierto(res, "dashboard", id))) return;
 
-    const infoPeriodo = await exigirDashboardEditable(Number(dashboardId), res, "usar el respaldo en");
-    if (!infoPeriodo) return;
-
-    const resultado = await usarRespaldoDesdeHoja(parseInt(dashboardId, 10));
-
-    // Semestres por plan, LC y fila del MAESTRO; luego se recalculan los topes
-    // y el dashboard queda marcado como igual al MAESTRO (para ACTUALIZAR MAESTRO).
-    const periodoDash = infoPeriodo.codigo;
-    const enriquecido = await enriquecerConDatosWeb(periodoDash);
-    let sincronizacion = null;
-    if (enriquecido.ok) {
-      await reevaluarConflictosDashboard(parseInt(dashboardId, 10));
-      await reevaluarConflictosPruebasDashboard(parseInt(dashboardId, 10));
-      try {
-        sincronizacion = await registrarSincronizacion(parseInt(dashboardId, 10), { datosHorarios: enriquecido.datos });
-      } catch (e) {
-        sincronizacion = { error: e.message };
-      }
-    }
+    const resultado = await usarRespaldoSQL(id);
 
     res.json({
       ok: true,
-      mensaje: "Respaldo aplicado correctamente",
+      mensaje: "Respaldo aplicado correctamente (desde la base de datos)",
       resumen: {
-        maestrosProcesados: resultado.maestrosProcesados,
-        horariosProgramablesProcesados: resultado.horariosProgramablesProcesados,
+        origen: "base de datos",
+        respaldo: resultado.respaldo,
         horasRestauradas: resultado.horasRestauradas,
         pruebasRestauradas: resultado.pruebasRestauradas,
         pruebasCalendarioCreadas: resultado.pruebasCalendarioCreadas,
         pruebasCalendarioEliminadas: resultado.pruebasCalendarioEliminadas,
         conflictosHoras: resultado.conflictosHoras,
         conflictosPruebas: resultado.conflictosPruebas,
-        advertencias: [
-          ...resultado.advertencias,
-          ...(enriquecido.ok ? enriquecido.avisosPlanes : [`No se pudieron leer los semestres por plan de estudio (${enriquecido.error}); los topes se revisan sin plan y no se podrá usar ACTUALIZAR MAESTRO hasta publicar la API web.* de Apps Script.`]),
-          ...(sincronizacion && sincronizacion.error ? [`No se pudo registrar la sincronización con el MAESTRO: ${sincronizacion.error}`] : []),
-        ],
-        sincronizacion,
+        advertencias: resultado.advertencias,
       },
       horarios: resultado.horarios,
       pruebas: resultado.pruebas,
     });
   } catch (err) {
+    if (err.status) return res.status(err.status).json({ ok: false, error: err.message });
     console.error("Error en usar-respaldo:", err);
     res.status(500).json({
       ok: false,
       error: err.message,
     });
+  }
+});
+
+/** Resumen del respaldo SQL del período del dashboard (celdas y última actualización). */
+router.get("/respaldo/:dashboardId", async (req, res) => {
+  try {
+    const r = await pool.query(`SELECT periodo FROM dashboards WHERE id = $1`, [parseInt(req.params.dashboardId, 10)]);
+    if (!r.rows.length) return res.status(404).json({ ok: false, error: "Dashboard no encontrado" });
+    res.json({ ok: true, ...(await infoRespaldo(r.rows[0].periodo)) });
+  } catch (err) {
+    console.error("Error leyendo respaldo:", err);
+    res.status(500).json({ ok: false, error: err.message });
   }
 });
 

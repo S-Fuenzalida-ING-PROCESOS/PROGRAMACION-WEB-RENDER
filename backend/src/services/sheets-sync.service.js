@@ -10,6 +10,7 @@ import { reevaluarConflictosDashboard } from "./conflict-detector.service.js";
 import { reevaluarConflictosPruebasDashboard } from "./conflict-detector-pruebas.service.js";
 import { BLOQUES, DIAS } from "../constants/horarios.js";
 import { normalizarTexto, calcularHorariosDestino } from "../utils/horario-utils.js";
+import { leerRespaldo, infoRespaldo } from "./respaldo-maestro.service.js";
 
 const DIAS_RESPALDO = DIAS;
 
@@ -288,6 +289,12 @@ function mapearHorasARegistros(rawHoras, indiceHoras) {
 
 		const programable = candidatos[0];
 		const bloques = expandirRangoABloques(entrada.horaInicio, entrada.horaFin);
+		// Sin semestre conocido no hay vista destino: se usa la preferente y se
+		// avisa, en vez de perder la hora sin decir nada.
+		const destinos = programable.horariosObjetivo?.length ? programable.horariosObjetivo : [programable.horarioPreferente];
+		if (!programable.horariosObjetivo?.length) {
+			advertencias.push(`${entrada.claveCurso}: sin carrera/semestre conocido; se muestra en "${programable.horarioPreferente}".`);
+		}
 
 		if (bloques.length === 0) {
 			advertencias.push(
@@ -297,7 +304,7 @@ function mapearHorasARegistros(rawHoras, indiceHoras) {
 		}
 
 		for (const bloque of bloques) {
-			for (const horario of programable.horariosObjetivo || [programable.horarioPreferente]) {
+			for (const horario of destinos) {
 				const key = `${programable.id}|${entrada.dia}|${bloque.inicio}|${bloque.fin}|${horario}`;
 				if (seen.has(key)) continue;
 				seen.add(key);
@@ -389,32 +396,13 @@ async function obtenerMaestrosDesdeAppScript(periodo) {
 	return maestrosData;
 }
 
-export async function usarRespaldoDesdeHoja(dashboardId) {
-	const id = Number(dashboardId);
-	if (!Number.isInteger(id) || id <= 0) {
-		throw new Error("dashboardId inválido");
-	}
-
-	const dashResult = await pool.query(
-		`SELECT periodo FROM dashboards WHERE id = $1`,
-		[id]
-	);
-	if (dashResult.rows.length === 0) {
-		throw new Error("Dashboard no encontrado");
-	}
-	const periodo = dashResult.rows[0].periodo;
-
-	// 1) Leer MAESTRO desde App Script
-	const maestrosData = await obtenerMaestrosDesdeAppScript(periodo);
-
-	// 2) Extraer respaldo bruto desde la hoja (antes de mutar BD)
-	const rawHoras = extraerEntradasHorasDesdeMaestro(maestrosData);
-	const rawPruebas = extraerEntradasPruebasDesdeMaestro(maestrosData);
-
-	// 3) Cargar maestros como flujo actual (actualiza/crea programables)
-	const horariosCreados = await procesarMaestrosYCrearHorarios(maestrosData, periodo);
-
-	// 4) Preparar mapeo para horas
+/**
+ * Reemplaza las horas y pruebas del dashboard por las entradas dadas
+ * (rawHoras / rawPruebas, mismo formato que se extrae de las celdas del
+ * MAESTRO) y recalcula conflictos. Usa los cursos ya cargados del período.
+ */
+async function restaurarDashboard(id, periodo, rawHoras, rawPruebas) {
+	// 1) Mapeo de horas a los cursos del período
 	const horasProgramablesResult = await pool.query(
 		`SELECT id, codigo, seccion, tipo_hora, especialidades_semestres
 		 FROM horas_programables
@@ -424,17 +412,17 @@ export async function usarRespaldoDesdeHoja(dashboardId) {
 	const indiceHoras = construirIndiceHorasProgramables(horasProgramablesResult.rows);
 	const { registros: registrosHoras, advertencias: advertenciasHoras } = mapearHorasARegistros(rawHoras, indiceHoras);
 
-	// 5) Limpiar datos del dashboard y restaurar horas
+	// 2) Limpiar datos del dashboard y restaurar horas
 	await pool.query(`DELETE FROM pruebas_registradas WHERE dashboard_id = $1`, [id]);
 	await pool.query(`DELETE FROM horas_registradas WHERE dashboard_id = $1`, [id]);
 
 	const horasRestauradas = await insertarHorasRegistros(id, registrosHoras);
 
-	// 6) Recalcular conflictos de horas y actualizar calendario de pruebas
+	// 3) Recalcular conflictos de horas y actualizar calendario de pruebas
 	const conflictosHoras = await reevaluarConflictosDashboard(id);
 	const resultadoCalendario = await actualizarCalendarioPruebas(id);
 
-	// 7) Preparar mapeo para pruebas (después de actualizar calendario)
+	// 4) Mapeo de pruebas (después de actualizar calendario)
 	const pruebasProgramablesResult = await pool.query(
 		`SELECT id, codigo, seccion, tipo_prueba
 		 FROM pruebas_programables
@@ -447,7 +435,7 @@ export async function usarRespaldoDesdeHoja(dashboardId) {
 		indicePruebas
 	);
 
-	// 8) Restaurar pruebas y recalcular conflictos de pruebas
+	// 5) Restaurar pruebas y recalcular conflictos de pruebas
 	const pruebasRestauradas = await insertarPruebasRegistros(id, registrosPruebas);
 	const conflictosPruebas = await reevaluarConflictosPruebasDashboard(id);
 
@@ -455,8 +443,6 @@ export async function usarRespaldoDesdeHoja(dashboardId) {
 	const pruebas = await obtenerPruebasProgramables(periodo);
 
 	return {
-		maestrosProcesados: maestrosData.length,
-		horariosProgramablesProcesados: horariosCreados.creados ?? 0,
 		horasRestauradas,
 		pruebasRestauradas,
 		pruebasCalendarioCreadas: resultadoCalendario?.pruebasCreadas?.length || 0,
@@ -467,4 +453,98 @@ export async function usarRespaldoDesdeHoja(dashboardId) {
 		horarios,
 		pruebas,
 	};
+}
+
+async function periodoDeDashboardId(dashboardId) {
+	const id = Number(dashboardId);
+	if (!Number.isInteger(id) || id <= 0) {
+		throw new Error("dashboardId inválido");
+	}
+	const dashResult = await pool.query(
+		`SELECT periodo FROM dashboards WHERE id = $1`,
+		[id]
+	);
+	if (dashResult.rows.length === 0) {
+		throw new Error("Dashboard no encontrado");
+	}
+	return { id, periodo: dashResult.rows[0].periodo };
+}
+
+/**
+ * CARGAR DATOS: lee el MAESTRO del período (fuente de verdad), actualiza los
+ * cursos del período y deja el dashboard con los horarios y evaluaciones que
+ * tiene el MAESTRO.
+ */
+export async function cargarDashboardDesdeMaestro(dashboardId, { antesDeRestaurar = null } = {}) {
+	const { id, periodo } = await periodoDeDashboardId(dashboardId);
+
+	// 1) Leer MAESTRO desde App Script
+	const maestrosData = await obtenerMaestrosDesdeAppScript(periodo);
+
+	// 2) Extraer horarios y evaluaciones de las celdas (antes de mutar BD)
+	const rawHoras = extraerEntradasHorasDesdeMaestro(maestrosData);
+	const rawPruebas = extraerEntradasPruebasDesdeMaestro(maestrosData);
+
+	// 3) Actualizar/crear los cursos del período
+	const horariosCreados = await procesarMaestrosYCrearHorarios(maestrosData, periodo);
+
+	// 4) Antes de ubicar las horas: completar los cursos (semestres por plan de
+	//    estudio, LC). Sin eso, los cursos sin semestre en la hoja MAESTRO no
+	//    tienen vista donde mostrarse.
+	const previo = antesDeRestaurar ? await antesDeRestaurar(periodo) : null;
+
+	// 5) Dejar el dashboard igual al MAESTRO
+	const r = await restaurarDashboard(id, periodo, rawHoras, rawPruebas);
+	return {
+		...r,
+		previo,
+		maestrosProcesados: maestrosData.length,
+		horariosProgramablesProcesados: horariosCreados.creados ?? 0,
+		desactivados: horariosCreados.detalleDesactivados || [],
+	};
+}
+
+/** Compatibilidad: nombre anterior de cargarDashboardDesdeMaestro. */
+export const usarRespaldoDesdeHoja = cargarDashboardDesdeMaestro;
+
+/**
+ * USAR RESPALDO: reconstruye el dashboard desde el respaldo SQL del período
+ * (lo último que la web dejó escrito en el MAESTRO), SIN leer el MAESTRO.
+ * Usa los cursos del período ya cargados en la base.
+ */
+export async function usarRespaldoSQL(dashboardId) {
+	const { id, periodo } = await periodoDeDashboardId(dashboardId);
+
+	const cursos = await pool.query(
+		`SELECT count(*)::int AS n FROM horas_programables WHERE periodo = $1`,
+		[periodo]
+	);
+	if (!cursos.rows[0]?.n) {
+		throw Object.assign(new Error(`El período "${periodo}" no tiene cursos cargados en la base. Usa "Cargar Datos" al menos una vez.`), { status: 400 });
+	}
+
+	const respaldo = await leerRespaldo(periodo);
+	if (!respaldo.horas.length && !respaldo.pruebas.length) {
+		throw Object.assign(new Error(`No hay respaldo guardado para el período "${periodo}". Se crea con la primera "Cargar Datos" y se actualiza con cada ACTUALIZAR MAESTRO.`), { status: 400 });
+	}
+
+	const rawHoras = [];
+	for (const h of respaldo.horas) {
+		const dia = DIAS_RESPALDO[Number(h.dia) - 1];
+		if (!dia) continue;
+		const claveCurso = normalizarClaveCurso(`${h.codigo}${h.seccion}`);
+		for (const e of parsearEntradasCelda(h.texto, { requiereHorario: true })) {
+			rawHoras.push({ claveCurso, dia, tipo: e.tipo, horaInicio: e.horaInicio, horaFin: e.horaFin });
+		}
+	}
+	const rawPruebas = [];
+	for (const p of respaldo.pruebas) {
+		const claveCurso = normalizarClaveCurso(`${p.codigo}${p.seccion}`);
+		for (const e of parsearEntradasCelda(p.texto, { requiereHorario: false })) {
+			rawPruebas.push({ claveCurso, fecha: p.fecha, tipo: e.tipo, horaInicio: e.horaInicio, horaFin: e.horaFin });
+		}
+	}
+
+	const r = await restaurarDashboard(id, periodo, rawHoras, rawPruebas);
+	return { ...r, advertencias: [...new Set(r.advertencias)], respaldo: await infoRespaldo(periodo) };
 }

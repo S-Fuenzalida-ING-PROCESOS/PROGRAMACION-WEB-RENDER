@@ -43,11 +43,12 @@ export const sheetsService = {
     return res.json();
   },
 
-  async loadMaestros(dashboardId) {
+  /** Cargar Datos: el dashboard queda con lo que tiene el MAESTRO (fuente de verdad). */
+  async loadMaestros(dashboardId, usuario = '') {
     const res = await fetch(`${API_URL}/sheets/load-maestros`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ dashboardId })
+      body: JSON.stringify({ dashboardId, usuario })
     });
     if (!res.ok) {
       const err = await res.json().catch(() => null);
@@ -56,6 +57,15 @@ export const sheetsService = {
     return res.json();
   },
 
+  /** Resumen del respaldo SQL del período del dashboard. */
+  async infoRespaldo(dashboardId) {
+    const res = await fetch(`${API_URL}/sheets/respaldo/${dashboardId}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Error leyendo el respaldo');
+    return data;
+  },
+
+  /** Usar Respaldo: el dashboard queda con el respaldo SQL del período (no lee el MAESTRO). */
   async usarRespaldo(dashboardId) {
     const res = await fetch(`${API_URL}/sheets/usar-respaldo/${dashboardId}`, {
       method: 'POST',

@@ -99,3 +99,13 @@ describe('evaluaciones', () => {
     ]);
   });
 });
+
+describe('texto de celda para el respaldo SQL', () => {
+  it('junta bloques consecutivos y ordena por hora', async () => {
+    const { textoCeldaHoras, textoCeldaPruebas } = await import('../src/services/maestro-sync.logic.js');
+    expect(textoCeldaHoras({ CLAS: [3, 2], AYUD: [6], LABT: [0, 1, 9] }))
+      .toBe('LAB/TALLER 8:30-10:20, CLAS 10:30-12:20, AYUD 14:30-15:20, LAB/TALLER 17:30-18:20');
+    expect(textoCeldaHoras({ CLAS: [], AYUD: [], LABT: [] })).toBe('');
+    expect(textoCeldaPruebas(['CLAS 10:30-12:20', ' EXAM ', ''])).toBe('CLAS 10:30-12:20, EXAM');
+  });
+});
