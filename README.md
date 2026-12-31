@@ -3,7 +3,7 @@
 Web de programación académica (horarios y evaluaciones) de Ingeniería UAndes, desplegada en Render.
 Se basa en [CalendarioHorariosWeb](https://github.com/direccioncurricularing-maker/CalendarioHorariosWeb) (historial incluido) y se actualizó para usar **las mismas reglas** que las implementaciones de Apps Script del plan B (`MAESTRO-DRIVE/respaldo-web`).
 
-- **Frontend:** React + Vite (`frontend/`).
+- **Frontend:** React + Vite (`frontend/`). Las pantallas de **horarios** y **evaluaciones** son las mismas del plan B (ver "Pantallas del plan B").
 - **Backend:** Express + PostgreSQL (`backend/`). Los dashboards por usuario siguen siendo el espacio de trabajo: lo que se mueve queda en el dashboard hasta presionar **ACTUALIZAR MAESTRO**.
 - **MAESTRO:** se lee y escribe a través del Apps Script de MAESTRO-DRIVE (`api.gs`). Las acciones nuevas `web.*` ejecutan el mismo código de `respaldo-web`, así que Render y el plan B no se separan.
 
@@ -16,7 +16,7 @@ Se basa en [CalendarioHorariosWeb](https://github.com/direccioncurricularing-mak
 | **Copia a no mandantes:** cada celda enviada se copia a las filas no mandantes de su LC. | Apps Script (`web.horarios.actualizar` / `web.evaluaciones.actualizar`) |
 | **LOG CAMBIOS:** cada envío queda en la hoja LOG CAMBIOS del MAESTRO, con usuario "Render: nombre". | Apps Script |
 | **Cambios sin enviar:** indicador junto al botón, que se actualiza cada 15 s. | `/api/maestro/pendientes/:dashboardId` |
-| **Resumen por curso y avisos aceptados.** Vista "📋 Resumen por curso" con el estado de cada sección (bloques faltantes o sobrantes, topes, distribución 2+1 / 3-juntas, alerta JORNADA, horario protegido) y la columna Revisión para **Aceptar** o **Quitar aceptación**. Los avisos se calculan con las mismas reglas del plan B (copiadas tal cual), así que las claves y huellas coinciden y las dos webs comparten la hoja AVISOS ACEPTADOS del MAESTRO. Un aviso aceptado deja de valer si se mueven sus casillas. | `frontend/src/components/ResumenCursos.jsx`, `maestro-revision.logic.js`, `maestro-avisos.generado.js`, `/api/maestro/revision/:dashboardId` |
+| **Pantallas del plan B.** La grilla de horarios y el calendario de evaluaciones son las mismas pantallas de Apps Script del plan B, con todo lo que tienen: secciones del mismo curso juntas en una celda (Separar/Juntar), panel lateral por tipo con ayudantías agrupadas, soltar 1–3 bloques, celdas verde/amarillo/rojo al arrastrar, topes y avisos en la tarjeta, vista compacta, buscador con sugerencias, horas sin programar, aviso de filas sin CURSO MANDANTE, Resumen por curso con Revisión (avisos aceptados en AVISOS ACEPTADOS), feriados completos y parciales, período de exámenes, TARDE lunes y jueves, cupos de salas, etc. Cada movimiento se guarda en el dashboard. | `frontend/src/planb/*.generado.js`, `frontend/scripts/generar-pantallas-plan-b.py`, `components/PantallaPlanB.jsx`, `/api/pantallas` |
 | **Múltiples períodos.** Cada período (202710, 202720…) tiene sus propios dashboards, cursos y MAESTRO. Todos los registros de la base llevan su período y la base impide mezclar períodos. | migración `004_multi_periodo.sql`, `periodos.service.js`, `/api/periodos` |
 
 "Enviar Datos" y "Enviar Pruebas" se reemplazaron por ACTUALIZAR MAESTRO. Los endpoints antiguos (`enviar-sheets`) siguen en el backend, pero la interfaz ya no los usa.
@@ -32,6 +32,25 @@ Por cada dashboard y cada celda del MAESTRO se guarda (tablas `maestro_estado_ho
 
 Los bloques que se repiten en varias vistas del dashboard (plan común, 5to-6to, …) cuentan una sola vez. Un bloque que no existe en el MAESTRO (19:30-20:20) no se envía, y se informa como advertencia.
 
+## Pantallas del plan B
+
+Las pantallas de horarios y de evaluaciones **se generan** desde las de Apps Script del plan B (`MAESTRO-DRIVE/respaldo-web`), así que se ven y funcionan igual y no se vuelven a separar:
+
+```bash
+python3 frontend/scripts/generar-pantallas-plan-b.py /ruta/a/MAESTRO-DRIVE
+```
+
+Hay que volver a ejecutarlo cada vez que cambie una pantalla del plan B, y luego hacer commit de `frontend/src/planb/*.generado.js`. El script agrega un adaptador y aplica unos pocos parches verificados; si el plan B cambió de forma que un parche ya no aplica, se detiene con error en vez de generar algo roto.
+
+Qué cambia respecto del plan B:
+
+- **De dónde leen:** los datos de los cursos (cohortes por plan, horas requeridas, disponibilidad, salas, JORNADA, bloques de examen…) vienen del MAESTRO (`web.horarios.datos` / `web.evaluaciones.datos`). El horario y las evaluaciones son los del **dashboard**. Si el MAESTRO no responde, se usa la última lectura guardada (tabla `maestro_datos`) y la pantalla lo avisa.
+- **Dónde guardan:** cada movimiento (agregar, mover, quitar, Deshacer) se guarda al instante en el dashboard (`/api/pantallas/:id/horarios/celdas` y `/evaluaciones/celdas`). Recargar no descarta nada.
+- **✎ sin enviar:** se compara con lo que hay en el MAESTRO según el estado de sincronización del dashboard.
+- **ACTUALIZAR MAESTRO** de cada pantalla usa el de Render (solo horario o solo evaluaciones; incluye respaldo SQL y LOG CAMBIOS). El botón de arriba de la página envía ambos.
+- **Avisos aceptados:** se guardan en la hoja AVISOS ACEPTADOS del MAESTRO del período, igual que el plan B.
+- **Feriados:** por período, en la tabla `feriados_periodo` (en el plan B están en las propiedades del script). Los que había en `dashboards.feriados` pasaron a su período (migración 006).
+
 ## Cargar Datos, ACTUALIZAR MAESTRO y Usar Respaldo
 
 El **MAESTRO es la fuente de verdad**; la base SQL guarda un respaldo de él por período.
@@ -42,6 +61,7 @@ El **MAESTRO es la fuente de verdad**; la base SQL guarda un respaldo de él por
 | **⬆ ACTUALIZAR MAESTRO** | Envía al MAESTRO las celdas cambiadas y, en paralelo, las guarda en el respaldo SQL del período (con usuario e id del envío de LOG CAMBIOS). |
 | **Usar Respaldo** | Reconstruye el dashboard desde el respaldo SQL, **sin leer el MAESTRO** (sirve si el MAESTRO se dañó o Apps Script no responde). Si el respaldo difiere del MAESTRO, esas celdas quedan como cambios sin enviar y ACTUALIZAR MAESTRO puede reponerlas. |
 
+- Solo se leen las filas **mandantes** (las no mandantes son copias de su LC). Toda evaluación del MAESTRO se guarda: si al curso le falta la prueba de ese tipo, se crea.
 - Tablas (migración `005_respaldo_maestro.sql`): `respaldo_maestro_horas` (curso, día), `respaldo_maestro_pruebas` (curso, fecha), con el contenido y el texto de la celda como en el MAESTRO, y `respaldo_maestro_historial` con cada cambio (antes → después, origen, usuario, envío).
 - Después de crearse, el respaldo **solo cambia con ACTUALIZAR MAESTRO**: un MAESTRO dañado no lo pisa aunque se use Cargar Datos. Las ediciones hechas directamente en la planilla no llegan al respaldo.
 - `GET /api/sheets/respaldo/:dashboardId` informa celdas guardadas y última actualización (se muestra antes de usar el respaldo).
@@ -59,7 +79,7 @@ El **MAESTRO es la fuente de verdad**; la base SQL guarda un respaldo de él por
 ## Despliegue
 
 1. **Apps Script (MAESTRO-DRIVE):** copia `api.gs`, `api_web.gs`, `api_web_horarios.gs` y `api_web_evaluaciones.gs` al proyecto que publica la API que usa Render. Después publica una **Nueva versión**: Implementar → Gestionar implementaciones → editar. Las acciones existentes (`maestro.listar`, `sheet.escribir`, `pruebas.fechas`) no cambian.
-2. **Render:** apunta el servicio a este repositorio, o copia los cambios al repositorio original. Las variables de entorno son las mismas (`APPSCRIPT_URL`, `APPSCRIPT_KEY`, `PERIODO_ACTUAL`, base de datos…), más `MAESTROS_POR_PERIODO` si hay más de un período con MAESTRO. Las migraciones `003_maestro_web.sql` y `004_multi_periodo.sql` se aplican solas al iniciar. Si algún registro antiguo mezcla períodos, la 004 no falla: lo deja en el log como advertencia.
+2. **Render:** apunta el servicio a este repositorio, o copia los cambios al repositorio original. Las variables de entorno son las mismas (`APPSCRIPT_URL`, `APPSCRIPT_KEY`, `PERIODO_ACTUAL`, base de datos…), más `MAESTROS_POR_PERIODO` si hay más de un período con MAESTRO. Las migraciones (`003` a `006`) se aplican solas al iniciar. Si algún registro antiguo mezcla períodos, la 004 no falla: lo deja en el log como advertencia.
 3. En cada dashboard, usa **Cargar Datos** para traer los horarios y evaluaciones del MAESTRO. La primera carga del período crea también el respaldo SQL.
 4. En la planilla del MAESTRO deben existir las hojas de catálogo (CATALOGO PE2027, CATALOGO PE2026, CATALOGO OLD). Si falta alguna, para ese plan se usan los semestres de la hoja MAESTRO y se avisa al cargar.
 
@@ -79,10 +99,8 @@ Si cambian las reglas de avisos en el plan B (`MAESTRO-DRIVE/respaldo-web/horari
 cd backend && python3 scripts/generar-avisos-plan-b.py /ruta/a/MAESTRO-DRIVE
 ```
 
-## Pendiente de portar desde el plan B (Apps Script)
+## Pendiente
 
-- Alerta **JORNADA** y **distribución 2+1 / 3-juntas** como avisos al arrastrar en la grilla (ya se muestran en el Resumen por curso).
-- Buscador en todas las pestañas de la grilla, contador de horas sin programar y aviso de filas sin CURSO MANDANTE.
-- Evaluaciones: **feriados parciales**, período de exámenes, TARDE solo lunes y jueves, y capacidad de salas especiales.
+Nada pendiente del plan B: las pantallas son las mismas. Al cambiar una pantalla del plan B, regenerar (ver "Pantallas del plan B").
 
 La rama `diseño` del repositorio original (mayo de 2026) es anterior a `main` y no se incorporó.

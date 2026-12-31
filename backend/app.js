@@ -9,6 +9,7 @@ import horasRegistradasRoutes from "./src/routes/horas-registradas.routes.js";
 import pruebasRegistradasRoutes from "./src/routes/pruebas-registradas.routes.js";
 import maestroRoutes from "./src/routes/maestro.routes.js";
 import periodosRoutes from "./src/routes/periodos.routes.js";
+import pantallasRoutes from "./src/routes/pantallas.routes.js";
 
 const app = express();
 
@@ -42,6 +43,9 @@ app.use("/api/maestro", maestroRoutes);
 
 // Períodos (cada uno con sus dashboards, cursos y MAESTRO)
 app.use("/api/periodos", periodosRoutes);
+
+// Pantallas del plan B (grilla de horarios y calendario de evaluaciones)
+app.use("/api/pantallas", pantallasRoutes);
 
 // Legacy routes
 app.use("/api/sheets", sheetsRoutes);

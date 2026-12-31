@@ -271,3 +271,18 @@ export function textoCeldaHoras(bloques) {
 export function textoCeldaPruebas(tokens) {
   return (tokens || []).map((t) => String(t).trim()).filter(Boolean).join(', ');
 }
+
+const TOKEN_A_TIPO = { CLAS: 'CLAS', AYUD: 'AYUD', 'LAB/TALLER': 'LABT', LAB: 'LABT', TARDE: 'TARDE', EXAM: 'EXAM' };
+
+/**
+ * Token de evaluación del MAESTRO → tipo del plan B y horas:
+ * "CLAS 10:30-12:20" → { type: 'CLAS', inicio: '10:30', fin: '12:20' }; "TARDE" → { type: 'TARDE', inicio: '', fin: '' }.
+ * null si no es una evaluación reconocida.
+ */
+export function parsearToken(token) {
+  const m = String(token || '').trim().match(/^([A-Za-z/]+)(?:\s+(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2}))?$/);
+  if (!m) return null;
+  const type = TOKEN_A_TIPO[m[1].toUpperCase()];
+  if (!type) return null;
+  return { type, inicio: m[2] ? normHora(m[2]) : '', fin: m[3] ? normHora(m[3]) : '' };
+}

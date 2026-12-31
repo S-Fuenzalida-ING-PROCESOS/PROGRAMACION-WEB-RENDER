@@ -109,3 +109,17 @@ describe('texto de celda para el respaldo SQL', () => {
     expect(textoCeldaPruebas(['CLAS 10:30-12:20', ' EXAM ', ''])).toBe('CLAS 10:30-12:20, EXAM');
   });
 });
+
+describe('tokens de evaluación', () => {
+  it('reconoce tipo y horas', async () => {
+    const { parsearToken, tokenPrueba } = await import('../src/services/maestro-sync.logic.js');
+    expect(parsearToken('CLAS 10:30-12:20')).toEqual({ type: 'CLAS', inicio: '10:30', fin: '12:20' });
+    expect(parsearToken('LAB/TALLER 08:30-09:20')).toEqual({ type: 'LABT', inicio: '8:30', fin: '9:20' });
+    expect(parsearToken('TARDE')).toEqual({ type: 'TARDE', inicio: '', fin: '' });
+    expect(parsearToken('EXAM 9:00-11:00')).toEqual({ type: 'EXAM', inicio: '9:00', fin: '11:00' });
+    expect(parsearToken('Prueba recuperativa')).toBeNull();
+    // ida y vuelta con el token que se envía al MAESTRO
+    const p = parsearToken(tokenPrueba('LAB/TALLER', '14:30:00', '16:20:00'));
+    expect(p).toEqual({ type: 'LABT', inicio: '14:30', fin: '16:20' });
+  });
+});

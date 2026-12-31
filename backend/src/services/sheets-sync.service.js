@@ -2,7 +2,6 @@ import pool from "../db/pool.js";
 import { callAppScript } from "./appscript.service.js";
 import {
 	procesarMaestrosYCrearHorarios,
-	actualizarCalendarioPruebas,
 	obtenerHorariosProgramables,
 	obtenerPruebasProgramables,
 } from "./maestros.service.js";
@@ -11,6 +10,8 @@ import { reevaluarConflictosPruebasDashboard } from "./conflict-detector-pruebas
 import { BLOQUES, DIAS } from "../constants/horarios.js";
 import { normalizarTexto, calcularHorariosDestino } from "../utils/horario-utils.js";
 import { leerRespaldo, infoRespaldo } from "./respaldo-maestro.service.js";
+import { asegurarPruebaProgramable } from "./pantallas-plan-b.service.js";
+import { esMandante, buscarColumna } from "./maestros-parser.service.js";
 
 const DIAS_RESPALDO = DIAS;
 
@@ -186,6 +187,8 @@ function extraerEntradasHorasDesdeMaestro(maestrosData) {
 	const raw = [];
 
 	for (const fila of maestrosData) {
+		// Solo filas mandantes: las no mandantes son copias de su LC (igual que el plan B)
+		if (!esMandante(buscarColumna(fila, "MANDANTE", "MANDA"))) continue;
 		const claveCurso = obtenerClaveCursoFila(fila);
 		if (!claveCurso) continue;
 
@@ -216,8 +219,12 @@ function extraerEntradasPruebasDesdeMaestro(maestrosData) {
 	const raw = [];
 
 	for (const fila of maestrosData) {
+		// Solo filas mandantes: las no mandantes son copias de su LC (igual que el plan B)
+		if (!esMandante(buscarColumna(fila, "MANDANTE", "MANDA"))) continue;
 		const claveCurso = obtenerClaveCursoFila(fila);
 		if (!claveCurso) continue;
+		const codigoFila = String(obtenerCampoPorAlias(fila, ["CODIGO", "CÓDIGO"]) ?? "").trim();
+		const seccionFila = String(obtenerCampoPorAlias(fila, ["SECCIONES", "SECCION", "SECCIÓN"]) ?? "").trim();
 
 		for (const [cabecera, valor] of Object.entries(fila)) {
 			const fecha = parsearFechaCabecera(cabecera);
@@ -227,6 +234,8 @@ function extraerEntradasPruebasDesdeMaestro(maestrosData) {
 			for (const entrada of entradas) {
 				raw.push({
 					claveCurso,
+					codigo: codigoFila,
+					seccion: seccionFila,
 					fecha,
 					tipo: entrada.tipo,
 					horaInicio: entrada.horaInicio,
@@ -418,11 +427,25 @@ async function restaurarDashboard(id, periodo, rawHoras, rawPruebas) {
 
 	const horasRestauradas = await insertarHorasRegistros(id, registrosHoras);
 
-	// 3) Recalcular conflictos de horas y actualizar calendario de pruebas
+	// 3) Recalcular conflictos de horas
 	const conflictosHoras = await reevaluarConflictosDashboard(id);
-	const resultadoCalendario = await actualizarCalendarioPruebas(id);
 
-	// 4) Mapeo de pruebas (después de actualizar calendario)
+	// 4) El MAESTRO es la fuente de verdad: toda evaluación que tenga se guarda.
+	//    Si al curso le falta la prueba programable de ese tipo, se crea (antes
+	//    se perdían en silencio, p. ej. la CLAS de un curso sin evaluaciones
+	//    configuradas). Ya no se regenera el calendario de pruebas aquí, porque
+	//    borraba evaluaciones que el MAESTRO sí tiene.
+	const faltantes = new Map();
+	for (const e of rawPruebas) {
+		if (!e.codigo || !e.seccion) continue;
+		const tipo = normalizarTexto(e.tipo);
+		faltantes.set(`${e.codigo}|${e.seccion}|${tipo}`, { codigo: e.codigo, seccion: e.seccion, tipo });
+	}
+	for (const f of faltantes.values()) {
+		await asegurarPruebaProgramable(periodo, f.codigo, f.seccion, f.tipo);
+	}
+	const resultadoCalendario = null;
+
 	const pruebasProgramablesResult = await pool.query(
 		`SELECT id, codigo, seccion, tipo_prueba
 		 FROM pruebas_programables
@@ -541,7 +564,7 @@ export async function usarRespaldoSQL(dashboardId) {
 	for (const p of respaldo.pruebas) {
 		const claveCurso = normalizarClaveCurso(`${p.codigo}${p.seccion}`);
 		for (const e of parsearEntradasCelda(p.texto, { requiereHorario: false })) {
-			rawPruebas.push({ claveCurso, fecha: p.fecha, tipo: e.tipo, horaInicio: e.horaInicio, horaFin: e.horaFin });
+			rawPruebas.push({ claveCurso, codigo: p.codigo, seccion: p.seccion, fecha: p.fecha, tipo: e.tipo, horaInicio: e.horaInicio, horaFin: e.horaFin });
 		}
 	}
 

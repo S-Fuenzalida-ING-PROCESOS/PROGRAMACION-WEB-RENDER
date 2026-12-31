@@ -86,7 +86,7 @@ async function filasPorCurso(dashboardId) {
   return new Map(r.rows.map((x) => [claveCurso(x.codigo, x.seccion), x.fila_maestro]));
 }
 
-async function celdasHorasDashboard(dashboardId) {
+export async function celdasHorasDashboard(dashboardId) {
   const r = await pool.query(
     `SELECT hp.codigo, hp.seccion, hp.tipo_hora, hr.dia_semana, hr.hora_inicio
      FROM horas_registradas hr
@@ -97,7 +97,7 @@ async function celdasHorasDashboard(dashboardId) {
   return celdasHorasDesdeRegistros(r.rows);
 }
 
-async function celdasPruebasDashboard(dashboardId) {
+export async function celdasPruebasDashboard(dashboardId) {
   const r = await pool.query(
     `SELECT pp.codigo, pp.seccion, pp.tipo_prueba, pr.fecha, pr.hora_inicio, pr.hora_fin
      FROM pruebas_registradas pr
@@ -108,12 +108,12 @@ async function celdasPruebasDashboard(dashboardId) {
   return celdasPruebasDesdeRegistros(r.rows);
 }
 
-async function leerEstadoHoras(dashboardId) {
+export async function leerEstadoHoras(dashboardId) {
   const r = await pool.query(`SELECT codigo, seccion, dia, maestro, base FROM maestro_estado_horas WHERE dashboard_id = $1`, [dashboardId]);
   return new Map(r.rows.map((x) => [`${claveCurso(x.codigo, x.seccion)}|${x.dia}`, { maestro: limpiarBloques(x.maestro), base: limpiarBloques(x.base) }]));
 }
 
-async function leerEstadoPruebas(dashboardId) {
+export async function leerEstadoPruebas(dashboardId) {
   const r = await pool.query(
     `SELECT codigo, seccion, to_char(fecha, 'YYYY-MM-DD') AS fecha, maestro, base FROM maestro_estado_pruebas WHERE dashboard_id = $1`,
     [dashboardId]
@@ -234,7 +234,7 @@ export async function actualizarMaestroHoras(dashboardId, { forzar = false, usua
     respaldo = { error: e.message };
     console.error('[respaldo] No se pudo guardar el respaldo de horarios:', e);
   }
-  return { ok: true, celdas: cambios.length, replicadas: r.replicadas || 0, log: r.log || null, logError: r.logError || '', respaldo, advertencias: actual.advertencias };
+  return { ok: true, celdas: cambios.length, replicadas: r.replicadas || 0, log: r.log || null, logError: r.logError || '', respaldo, cells: r.cells || [], advertencias: actual.advertencias };
 }
 
 /** Igual que actualizarMaestroHoras, para las evaluaciones (pruebas). */
@@ -268,7 +268,7 @@ export async function actualizarMaestroPruebas(dashboardId, { forzar = false, us
     respaldo = { error: e.message };
     console.error('[respaldo] No se pudo guardar el respaldo de evaluaciones:', e);
   }
-  return { ok: true, celdas: cambios.length, replicadas: r.replicadas || 0, log: r.log || null, logError: r.logError || '', respaldo, advertencias: actual.advertencias };
+  return { ok: true, celdas: cambios.length, replicadas: r.replicadas || 0, log: r.log || null, logError: r.logError || '', respaldo, cells: r.cells || [], advertencias: actual.advertencias };
 }
 
 /* ------------------------------------------------------------------ *
